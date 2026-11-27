@@ -1,0 +1,12 @@
+node_modules/
+www/
+android/.gradle/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/local.properties
+# The signing key and its passwords stay only on this computer.
+keystore/
+keystore.properties
+dist/
+build.log

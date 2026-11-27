@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "PhySketch Lab"
+abstract: "A crayon physics sandbox for children aged 4 to 12, in Greek and English, for the web, Windows, Linux and Android."
+authors:
+  - family-names: "Lafazanis"
+    given-names: "Ioannis-Stylianos"
+license: GPL-3.0-or-later
+version: "0.2-alpha"
+date-released: "2026-11-27"
+url: "https://jslafas.sites.sch.gr/physketch/"
+keywords:
+  - physics
+  - science education
+  - primary education
+  - early childhood education
+  - simulation
+  - sandbox

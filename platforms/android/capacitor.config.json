@@ -1,0 +1,11 @@
+{
+  "appId": "com.physketch.app",
+  "appName": "PhySketch Lab",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#fbf7ee"
+  }
+}

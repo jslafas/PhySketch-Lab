@@ -1,0 +1,8 @@
+# Built from the code with tools/build.py
+/Physketch.html
+/dist/
+
+# Python and system files
+__pycache__/
+.DS_Store
+Thumbs.db

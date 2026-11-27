@@ -1,0 +1,10 @@
+{
+  "name": "physketch-linux",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Το πρόγραμμα Physketch για Linux, με Tauri, χτισμένο μέσα σε Docker",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "build": "node build.js"
+  }
+}

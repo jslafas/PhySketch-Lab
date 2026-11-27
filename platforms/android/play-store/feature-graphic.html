@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- The feature graphic of Google Play, 1024 by 500. It is rendered to feature-graphic.png
+     through a browser, so that the title uses the same font as the app. -->
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../../../css/fonts.css">
+<style>
+  html, body { margin: 0; }
+  body {
+    width: 1024px; height: 500px; overflow: hidden; position: relative;
+    background: #fbf7ee;
+    background-image: repeating-linear-gradient(0deg, rgba(120, 100, 70, .035) 0 1px, transparent 1px 4px);
+    font-family: 'Comfortaa', sans-serif; color: #3a3227;
+  }
+  .icon { position: absolute; left: 70px; top: 70px; width: 360px; height: 360px; }
+  .text { position: absolute; left: 470px; top: 0; bottom: 0; right: 50px; display: flex; flex-direction: column; justify-content: center; }
+  h1 { margin: 0; font-size: 74px; font-weight: 700; color: #d2603a; letter-spacing: -1px; }
+  p { margin: 22px 0 0; font-size: 30px; line-height: 1.35; color: #6b6152; }
+  .ground { position: absolute; left: 0; right: 0; bottom: 34px; height: 5px; background: #8a5a2e; border-radius: 3px; opacity: .8; }
+</style>
+</head>
+<body>
+  <img class="icon" alt="">
+  <div class="text">
+    <h1>PhySketch Lab</h1>
+    <p id="line">Ζωγράφισε και δες<br>τη φυσική να ζωντανεύει</p>
+  </div>
+  <div class="ground"></div>
+  <script>
+    // A new address each time, so that the browser never shows an older icon from its cache.
+    document.querySelector('.icon').src = '../../icon.png?' + Date.now();
+    if (location.hash === '#en') document.getElementById('line').innerHTML = 'Draw it and watch<br>physics come alive';
+  </script>
+</body>
+</html>

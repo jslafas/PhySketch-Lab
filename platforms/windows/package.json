@@ -1,0 +1,13 @@
+{
+  "name": "physketch-windows",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Το πρόγραμμα Physketch για Windows, με Tauri",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "build": "node build.js"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.4"
+  }
+}
