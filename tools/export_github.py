@@ -44,7 +44,10 @@ def project_files():
     out = subprocess.run(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '.'],
                          cwd=ROOT, capture_output=True, check=True).stdout
     names = [n for n in out.decode('utf-8').split('\0') if n]
-    return sorted(n for n in names if os.path.isfile(os.path.join(ROOT, n)) and not n.startswith(SKIP))
+    # Το αποθετήριο είναι στα αγγλικά. Τα ελληνικά κείμενα παρουσίασης, με κατάληξη -el.md,
+    # είναι για τον ιστότοπο στο sch.gr και μένουν έξω.
+    return sorted(n for n in names if os.path.isfile(os.path.join(ROOT, n))
+                  and not n.startswith(SKIP) and not n.endswith('-el.md'))
 
 
 def main():

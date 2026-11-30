@@ -33,6 +33,28 @@ export async function saveText(name, text) {
   return false;
 }
 
+// Ένα αρχείο που δεν είναι κείμενο, όπως μια εικόνα. Στο Android γράφεται και ανοίγει
+// το μενού κοινοποίησης. Επιστρέφει null όπου το πρόγραμμα δεν γράφει τέτοια αρχεία,
+// και τότε η εφαρμογή την αντιγράφει για επικόλληση.
+export async function saveBlob(name, blob) {
+  if (!android()) return null;
+  const data = await new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result).split(',')[1]);
+    r.onerror = rej;
+    r.readAsDataURL(blob);
+  });
+  const { Filesystem, Share } = window.Capacitor.Plugins;
+  const out = await Filesystem.writeFile({ path: name, data, directory: 'CACHE' });
+  try {
+    await Share.share({ title: name, files: [out.uri], dialogTitle: name });
+  } catch (err) {
+    if (/cancel/i.test(String(err && (err.message || err)))) return false;
+    throw err;
+  }
+  return true;
+}
+
 // Στα Windows και στο Linux ένα αρχείο .physk ανοίγει με διπλό κλικ. Το πρώτο αρχείο
 // φτάνει όταν ξεκινά το πρόγραμμα, τα επόμενα στο παράθυρο που είναι ήδη ανοιχτό.
 export async function startupScene() {

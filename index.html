@@ -75,6 +75,8 @@
         <button type="button" data-shape="glass"><svg viewBox="0 0 24 24"><path d="M6 4l1.5 16h9L18 4"/></svg><span data-i18n="shapeGlass">Ποτήρι</span></button>
         <button type="button" data-shape="overflow"><svg viewBox="0 0 24 24"><path d="M3 4v16h12V9l6 2"/></svg><span data-i18n="shapeOverflow">Υπερχείλιση</span></button>
         <button type="button" data-shape="basin"><svg viewBox="0 0 24 24"><path d="M2 8l4 10h12l4-10"/></svg><span data-i18n="shapeBasin">Λεκάνη</span></button>
+        <button type="button" data-shape="balance" class="only-small"><svg viewBox="0 0 24 24"><path d="M12 4v15M7 20h10M3 7l9-2 9 2"/><path d="M3 7l-2 6h6zM21 7l-2 6h6z"/></svg><span data-i18n="shapeBalance">Ζυγαριά</span></button>
+        <button type="button" data-shape="scale" class="not-small"><svg viewBox="0 0 24 24"><path d="M3 8h18M5 8v12h14V8"/><rect x="8" y="12" width="8" height="4" rx="1"/></svg><span data-i18n="shapeScale">Ζυγαριά</span></button>
         <button type="button" data-shape="gear"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M5 19l3-3M16 8l3-3"/></svg><span data-i18n="shapeGear">Γρανάζι</span></button>
         <div class="gear-teeth">
           <span data-i18n="gearTeeth">Δόντια γραναζιού</span>
@@ -86,7 +88,7 @@
         </div>
       </div>
     </div>
-    <div class="tool-group">
+    <div class="tool-group not-small">
       <button type="button" class="tool" id="joinBtn" data-tool="join" aria-pressed="false" aria-haspopup="true" aria-expanded="false">
         <svg viewBox="0 0 24 24" id="joinIcon"><circle cx="12" cy="8" r="4.5"/><path d="M12 12.5V21"/><path d="M8 13h8"/></svg>
         <span data-i18n="toolJoin">Σύνδεση</span>
@@ -100,6 +102,14 @@
         <button type="button" data-join="meter" class="not-small"><svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="12" rx="2"/><path d="M10.5 6h3M10.5 9h3"/><path d="M12 14v3.5"/><path d="M12 17.5a2.6 2.6 0 1 1-2.6 2.6"/></svg><span data-i18n="joinMeter">Δυναμόμετρο</span></button>
       </div>
     </div>
+    <button type="button" class="tool" data-tool="predict" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><path d="M3 20c3-7 7-11 13-12" stroke-dasharray="3 3"/><path d="M13 5l4 3-4 3"/><circle cx="19" cy="17" r="3"/><circle cx="15" cy="21" r="1"/></svg>
+      <span data-i18n="toolPredict">Πρόβλεψη</span>
+    </button>
+    <button type="button" class="tool" data-tool="select" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><path d="M6 3l12 9-5.5 1 3 6.5-2.6 1.2-3-6.5L6 18z" fill="currentColor" fill-opacity=".15"/></svg>
+      <span data-i18n="toolSelect">Βελάκι</span>
+    </button>
     <button type="button" class="tool" data-tool="hand" aria-pressed="false">
       <svg viewBox="0 0 24 24"><path d="M8 12V5.5a1.5 1.5 0 013 0V11"/><path d="M11 10V4.5a1.5 1.5 0 013 0V11"/><path d="M14 10.5V6a1.5 1.5 0 013 0v7.5c0 4-2.5 7-6 7-2.6 0-4.2-1.4-5.5-3.6L3.8 14a1.5 1.5 0 012.5-1.6L8 14.5"/></svg>
       <span data-i18n="toolHand">Χέρι</span>
@@ -109,17 +119,17 @@
       <span data-i18n="toolEraser">Γόμα</span>
     </button>
     <hr>
-    <button type="button" class="tool" id="undoBtn" disabled>
-      <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg>
-      <span data-i18n="undo">Αναίρεση</span>
-    </button>
-    <button type="button" class="tool" id="redoBtn" disabled>
-      <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg>
-      <span data-i18n="redo">Επανάληψη</span>
-    </button>
-    <button type="button" class="tool" id="clearBtn" disabled>
-      <svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9 7V4h6v3"/><path d="M7 7l1 13h8l1-13"/></svg>
-      <span data-i18n="clear">Καθαρισμός</span>
+    <div class="tool-row">
+      <button type="button" class="tool tool-small" id="undoBtn" disabled data-i18n-aria="undo" data-i18n-title="keyUndo" data-i18n-touch="undo" aria-label="Αναίρεση" title="Αναίρεση, Ctrl+Z">
+        <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg>
+      </button>
+      <button type="button" class="tool tool-small" id="redoBtn" disabled data-i18n-aria="redo" data-i18n-title="keyRedo" data-i18n-touch="redo" aria-label="Επανάληψη" title="Επανάληψη, Ctrl+Y">
+        <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg>
+      </button>
+    </div>
+    <button type="button" class="tool" id="twinBtn" aria-pressed="false" disabled>
+      <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="8" height="14" rx="1.5"/><rect x="13.5" y="5" width="8" height="14" rx="1.5"/><circle cx="6.5" cy="14" r="2"/><circle cx="17.5" cy="14" r="2"/></svg>
+      <span data-i18n="twinWorld">Δίδυμος κόσμος</span>
     </button>
     <div class="tool-group">
       <button type="button" class="tool" id="sceneBtn" aria-haspopup="true" aria-expanded="false">
@@ -127,9 +137,13 @@
         <span data-i18n="scene">Σκηνή</span>
       </button>
       <div class="popover" id="sceneMenu" hidden>
-        <button type="button" id="sceneSave"><svg viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg><span data-i18n="sceneSave">Αποθήκευση</span></button>
+        <button type="button" id="sceneNew"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M12 11v6M9 14h6"/></svg><span data-i18n="sceneNew">Νέα σκηνή</span></button>
+        <button type="button" id="clearBtn" disabled><svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9 7V4h6v3"/><path d="M7 7l1 13h8l1-13"/></svg><span data-i18n="clear">Καθαρισμός</span></button>
         <button type="button" id="sceneOpen"><svg viewBox="0 0 24 24"><path d="M12 15V4"/><path d="M7 9l5-5 5 5"/><path d="M5 20h14"/></svg><span data-i18n="sceneOpen">Άνοιγμα</span></button>
+        <button type="button" id="sceneExamples"><svg viewBox="0 0 24 24"><path d="M4 5h6v14H4zM14 5h6v14h-6z"/><path d="M2 20h20"/></svg><span data-i18n="examples">Έτοιμα πειράματα</span></button>
+        <button type="button" id="sceneSave"><svg viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg><span data-i18n="sceneSave">Αποθήκευση</span></button>
         <button type="button" id="sceneLink"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg><span data-i18n="sceneLink">Σύνδεσμος</span></button>
+        <button type="button" id="sceneImage"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M4 17l5-5 4 4 3-3 4 4"/></svg><span data-i18n="sceneImage">Εικόνα</span></button>
         <span class="popover-note" data-i18n="sceneNote"></span>
       </div>
       <input type="file" id="sceneFile" accept=".physk,.json,application/json" hidden>
@@ -137,12 +151,12 @@
   </nav>
 
   <div class="controls" role="group" aria-label="Χρόνος" data-i18n-aria="timeLabel">
-    <button type="button" class="ctrl play" id="playBtn">
+    <button type="button" class="ctrl play" id="playBtn" data-i18n-title="keyPlay" title="Πλήκτρο κενό">
       <svg viewBox="0 0 24 24" class="icon-play"><path d="M8 5l11 7-11 7z" fill="currentColor"/></svg>
       <svg viewBox="0 0 24 24" class="icon-pause"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></svg>
       <span id="playLabel" data-i18n="start">Έναρξη</span>
     </button>
-    <button type="button" class="ctrl" id="resetBtn" disabled>
+    <button type="button" class="ctrl" id="resetBtn" disabled data-i18n-title="keyReset" title="Πλήκτρο R">
       <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 108-8H8"/><path d="M11 1L7.5 4 11 7"/></svg>
       <span data-i18n="reset">Επιστροφή</span>
     </button>
@@ -150,31 +164,50 @@
       <svg viewBox="0 0 24 24"><path d="M6 5l9 7-9 7z" fill="currentColor"/><rect x="16" y="5" width="3" height="14" rx="1" fill="currentColor" stroke="none"/></svg>
       <span data-i18n="step">Βήμα</span>
     </button>
+    <button type="button" class="ctrl not-small" id="extremeBtn" aria-pressed="false" data-i18n-title="extremesTitle" title="Η κίνηση σταματά μόνη της στο ψηλότερο και στο χαμηλότερο σημείο, για να δεις εκεί την ενέργεια.">
+      <svg viewBox="0 0 24 24"><path d="M4 18c3-12 13-12 16 0"/><path d="M12 4v4"/><path d="M4 21h4M16 21h4"/></svg>
+      <span data-i18n="extremes">Παύση στις
+ακραίες θέσεις</span>
+    </button>
     <button type="button" class="ctrl" id="settingsBtn" aria-expanded="false" aria-controls="settings">
       <svg viewBox="0 0 24 24"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h4"/><path d="M12 17h8"/><circle cx="10" cy="17" r="2"/></svg>
       <span data-i18n="settings">Ρυθμίσεις</span>
     </button>
   </div>
 
-  <aside class="settings" id="settings" hidden aria-labelledby="settingsTitle">
+  <aside class="settings" id="settings" hidden aria-labelledby="settingsTitle" data-tab="general">
     <div class="settings-head">
       <h2 id="settingsTitle" data-i18n="settings">Ρυθμίσεις</h2>
       <button type="button" class="close" id="settingsClose" data-i18n-aria="close" aria-label="Κλείσιμο">
         <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
+    <div class="tabs not-small" role="tablist" data-i18n-aria="settingsTabs" aria-label="Ομάδες ρυθμίσεων">
+      <button type="button" role="tab" data-settings-tab="general" aria-selected="true"><span data-i18n="tabGeneral">Γενικά</span></button>
+      <button type="button" role="tab" data-settings-tab="world" aria-selected="false"><span data-i18n="tabWorld">Κόσμος</span></button>
+      <button type="button" role="tab" data-settings-tab="instruments" aria-selected="false"><span data-i18n="tabInstruments">Όργανα</span></button>
+    </div>
 
-    <section class="setting">
+    <section data-tab="general" class="setting">
       <span class="setting-label" id="levelLabel" data-i18n="level">Τάξη</span>
       <div class="chips" id="levelChoices" role="radiogroup" aria-labelledby="levelLabel">
         <button type="button" role="radio" data-level="small"><span data-i18n="levelSmall">Νήπια, Α΄ και Β΄ τάξη</span></button>
         <button type="button" role="radio" data-level="middle"><span data-i18n="levelMiddle">Γ΄ και Δ΄ τάξη</span></button>
         <button type="button" role="radio" data-level="big"><span data-i18n="levelBig">Ε΄ και ΣΤ΄ τάξη</span></button>
       </div>
-      <p class="help" id="levelHelp"></p>
+      <p class="help keep" id="levelHelp"></p>
     </section>
 
-    <section class="setting not-small">
+    <section data-tab="general" class="setting" id="guideSection">
+      <span class="setting-label" data-i18n="guideTitle">Γνώρισε την εφαρμογή</span>
+      <div class="chips">
+        <button type="button" id="tourBtn"><span data-i18n="tourName">Ξενάγηση</span></button>
+        <button type="button" id="tutorialBtn"><span data-i18n="tutorialName">Οδηγός</span></button>
+      </div>
+      <p class="help" data-i18n="guideHelp"></p>
+    </section>
+
+    <section data-tab="general" class="setting not-small">
       <div class="setting-top">
         <label for="worldSize" data-i18n="worldSize">Κλίμακα</label>
         <output id="worldSizeOut" for="worldSize"></output>
@@ -184,7 +217,7 @@
       <p class="help" data-i18n="worldSizeHelp"></p>
     </section>
 
-    <section class="setting only-small">
+    <section data-tab="general" class="setting only-small">
       <span class="setting-label" id="timeFlowLabel" data-i18n="timeFlow">Πώς κυλά ο χρόνος</span>
       <div class="chips time-chips" role="radiogroup" aria-labelledby="timeFlowLabel">
         <button type="button" role="radio" data-time="1"><svg viewBox="0 0 24 24"><ellipse cx="10.5" cy="15.5" rx="6.5" ry="4"/><circle cx="17" cy="12" r="3.2"/><ellipse cx="15.6" cy="5.6" rx="1.4" ry="4.2" transform="rotate(-18 15.6 5.6)"/><ellipse cx="18.6" cy="6" rx="1.4" ry="4.2" transform="rotate(12 18.6 6)"/><circle cx="3.8" cy="13.8" r="1.7"/><ellipse cx="15" cy="19.3" rx="3" ry="1.2"/><ellipse cx="6" cy="19.3" rx="3.2" ry="1.2"/><circle cx="18" cy="11.4" r=".7" fill="#fff"/></svg><span data-i18n="speedNormal">Κανονικά</span></button>
@@ -194,7 +227,7 @@
       <p class="help" data-i18n="timeFlowHelp"></p>
     </section>
 
-    <section class="setting not-small">
+    <section data-tab="general" class="setting not-small">
       <div class="setting-top">
         <label for="timeSpeed" data-i18n="timeSpeed">Ταχύτητα χρόνου</label>
         <output id="timeSpeedOut" for="timeSpeed"></output>
@@ -204,7 +237,16 @@
       <p class="help" data-i18n="timeSpeedHelp"></p>
     </section>
 
-    <section class="setting not-small">
+    <section data-tab="world" class="setting not-small world-pick" id="worldPickWrap" hidden>
+      <span class="setting-label" id="worldPickLabel" data-i18n="worldPick">Ποιος κόσμος</span>
+      <div class="chips" role="radiogroup" aria-labelledby="worldPickLabel">
+        <button type="button" role="radio" data-world-edit="A" aria-checked="true"><span data-i18n="twinWorldA">Κόσμος Α</span></button>
+        <button type="button" role="radio" data-world-edit="B" aria-checked="false"><span data-i18n="twinWorldB">Κόσμος Β</span></button>
+      </div>
+      <p class="help keep" data-i18n="worldPickHelp"></p>
+    </section>
+
+    <section data-tab="world" class="setting not-small">
       <div class="setting-top">
         <span class="setting-label" id="gravityLabel" data-i18n="gravity">Βαρύτητα</span>
         <output id="gravityOut"></output>
@@ -226,7 +268,16 @@
       <p class="help" data-i18n="gravityHelp"></p>
     </section>
 
-    <section class="setting not-small">
+    <section data-tab="world" class="setting only-big">
+      <div class="setting-top">
+        <span class="setting-label" id="lossesLabel" data-i18n="losses">Απώλειες ενέργειας</span>
+        <button type="button" class="switch" id="lossesBtn" role="switch" aria-checked="true" aria-labelledby="lossesLabel"><span></span></button>
+      </div>
+      <p class="help keep loss-note" id="lossesNote" data-i18n="lossesNote" hidden></p>
+      <p class="help" data-i18n="lossesHelp"></p>
+    </section>
+
+    <section data-tab="world" class="setting not-small loss-dep">
       <div class="setting-top">
         <span class="setting-label" id="airLabel" data-i18n="air">Αέρας</span>
         <output id="airOut" class="only-big"></output>
@@ -235,7 +286,7 @@
       <p class="help" data-i18n="airHelp"></p>
     </section>
 
-    <section class="setting not-small">
+    <section data-tab="world" class="setting not-small loss-dep">
       <div class="setting-top">
         <label for="windSpeed" data-i18n="wind">Άνεμος</label>
         <output id="windOut" for="windSpeed"></output>
@@ -245,7 +296,7 @@
       <p class="help" data-i18n="windHelp"></p>
     </section>
 
-    <section class="setting not-small">
+    <section data-tab="world" class="setting not-small" id="wallsWrap">
       <div class="setting-top">
         <span class="setting-label" id="wallsLabel" data-i18n="walls">Τοίχοι</span>
         <button type="button" class="switch" id="wallsBtn" role="switch" aria-checked="false" aria-labelledby="wallsLabel"><span></span></button>
@@ -253,7 +304,7 @@
       <p class="help" data-i18n="wallsHelp"></p>
     </section>
 
-    <section class="setting not-small">
+    <section data-tab="world" class="setting not-small loss-dep">
       <div class="setting-top">
         <span class="setting-label" id="groundLabel" data-i18n="ground">Δάπεδο</span>
         <output id="groundSummary"></output>
@@ -274,7 +325,7 @@
       <p class="help" data-i18n="groundHelp"></p>
     </section>
 
-    <section class="setting not-small">
+    <section data-tab="instruments" class="setting not-small">
       <span class="setting-label" data-i18n="instruments">Όργανα μέτρησης</span>
       <div class="setting-top switch-row">
         <span id="stopwatchLabel" data-i18n="stopwatch">Χρονόμετρο</span>
@@ -287,7 +338,7 @@
       <p class="help" id="instrumentsHelp"></p>
     </section>
 
-    <section class="setting">
+    <section data-tab="general" class="setting">
       <div class="setting-top">
         <span class="setting-label" id="panSlidersLabel" data-i18n="panSliders">Ρυθμιστικά μετακίνησης</span>
         <button type="button" class="switch" id="panSlidersBtn" role="switch" aria-checked="false" aria-labelledby="panSlidersLabel"><span></span></button>
@@ -295,7 +346,17 @@
       <p class="help" data-i18n="panSlidersHelp"></p>
     </section>
 
-    <section class="setting">
+    <section data-tab="general" class="setting">
+      <span class="setting-label" data-i18n="logTitle">Ημερολόγιο προβλέψεων</span>
+      <p class="log-summary" id="logSummary"></p>
+      <div class="chips">
+        <button type="button" id="logCopy"><span data-i18n="logCopy">Αντιγραφή</span></button>
+        <button type="button" id="logClear"><span data-i18n="logClear">Διαγραφή</span></button>
+      </div>
+      <p class="help" data-i18n="logHelp"></p>
+    </section>
+
+    <section data-tab="general" class="setting">
       <button type="button" class="about-btn" id="aboutBtn" aria-expanded="false" aria-controls="aboutPanel"><span data-i18n="aboutButton">Σχετικά και άδειες χρήσης</span></button>
     </section>
   </aside>
@@ -308,8 +369,28 @@
       </button>
     </div>
     <p data-i18n="aboutText"></p>
-    <p class="about-version"><span data-i18n="aboutVersion">Έκδοση</span> <span id="appVersion">0.2 alpha</span></p>
+    <p class="about-version"><span data-i18n="aboutVersion">Έκδοση</span> <span id="appVersion">0.3 alpha</span></p>
     <p class="about-author" data-i18n="aboutAuthor"></p>
+    <h3 data-i18n="aboutCiteTitle">Βιβλιογραφική αναφορά</h3>
+    <p data-i18n="aboutCiteHelp"></p>
+    <div class="cite">
+      <p class="cite-text" id="citeEl" lang="el"></p>
+      <button type="button" class="cite-copy" data-cite="el"><span data-i18n="citeCopy">Αντιγραφή</span></button>
+    </div>
+    <div class="cite">
+      <p class="cite-text" id="citeEn" lang="en"></p>
+      <button type="button" class="cite-copy" data-cite="en"><span data-i18n="citeCopy">Αντιγραφή</span></button>
+    </div>
+    <p class="cite-site"><span data-i18n="citeSite">Ο ιστότοπος της εφαρμογής βρίσκεται στο</span> <a href="https://jslafas.sites.sch.gr/physketch/" target="_blank" rel="noopener">jslafas.sites.sch.gr/physketch</a></p>
+    <h3 data-i18n="aboutLicenseTitle">Άδεια χρήσης</h3>
+    <section class="about-item">
+      <p><b>PhySketch Lab</b> <span data-i18n="aboutLicense"></span></p>
+      <p><a href="https://github.com/jslafas/PhySketch-Lab" target="_blank" rel="noopener">github.com/jslafas/PhySketch-Lab</a> · <span data-i18n="licenseGpl">Άδεια GNU GPL 3.0 ή νεότερη</span></p>
+      <details>
+        <summary data-i18n="licenseText">Το κείμενο της άδειας</summary>
+        <pre class="license" data-license="LICENSE"></pre>
+      </details>
+    </section>
     <h3 data-i18n="aboutThirdParty">Λογισμικό τρίτων</h3>
     <section class="about-item">
       <p><b>Rapier</b> <span data-i18n="aboutRapier"></span></p>
@@ -329,15 +410,19 @@
     </section>
   </aside>
 
-  <aside class="settings obj-panel" id="objPanel" hidden aria-labelledby="objTitle">
+  <aside class="settings obj-panel" id="objPanel" data-tab="props" hidden aria-labelledby="objTitle">
     <div class="settings-head">
       <h2 id="objTitle"><span class="obj-dot" id="objDot"></span><span id="objName"></span></h2>
       <button type="button" class="close" id="objClose" data-i18n-aria="close" aria-label="Κλείσιμο">
         <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
+    <div class="tabs obj-tabs" role="tablist" data-i18n-aria="objTabs" aria-label="Ομάδες επιλογών">
+      <button type="button" role="tab" data-obj-tab="props" aria-selected="true"><span data-i18n="objTabProps">Ιδιότητες</span></button>
+      <button type="button" role="tab" data-obj-tab="watch" aria-selected="false"><span data-i18n="objTabWatch">Παρατήρηση</span></button>
+    </div>
 
-    <section class="setting solid-part not-small" id="objMassSection">
+    <section data-otab="props" class="setting solid-part not-small" id="objMassSection">
       <div class="setting-top">
         <label for="objMass" data-i18n="objMass">Μάζα</label>
         <output id="objMassOut" for="objMass"></output>
@@ -351,7 +436,7 @@
       <p class="help" data-i18n="massHelp"></p>
     </section>
 
-    <section class="setting liquid-part only-big">
+    <section data-otab="props" class="setting liquid-part only-big">
       <div class="setting-top">
         <span class="setting-label" data-i18n="liquidAmount">Ποσότητα</span>
         <output id="liqAmountOut"></output>
@@ -360,7 +445,9 @@
       <p class="help" data-i18n="liquidAmountHelp"></p>
     </section>
 
-    <section class="setting solid-part only-big">
+    <!-- Το πάχος μπερδεύει, γιατί δεν φαίνεται στο σχέδιο και αλλάζει τη μάζα χωρίς ορατή αιτία.
+         Ορίζεται μόνο του από την κλίμακα, και η ρύθμισή του μένει κρυμμένη. -->
+    <section data-otab="props" class="setting solid-part only-big" id="objThickSection" hidden>
       <div class="setting-top">
         <label for="objThick" data-i18n="thickness">Πάχος</label>
         <output id="objThickOut" for="objThick"></output>
@@ -369,7 +456,7 @@
       <p class="help" data-i18n="thicknessHelp"></p>
     </section>
 
-    <section class="setting solid-part only-big" id="objSheetSection" hidden>
+    <section data-otab="props" class="setting solid-part only-big" id="objSheetSection" hidden>
       <div class="setting-top">
         <label for="objSheet" data-i18n="sheet">Πάχος γραμμής</label>
         <output id="objSheetOut" for="objSheet"></output>
@@ -379,12 +466,23 @@
       <p class="help" data-i18n="sheetHelp"></p>
     </section>
 
-    <section class="setting">
+    <section data-otab="props" class="setting">
       <span class="setting-label" id="objMatLabel" data-i18n="objMaterial">Υλικό</span>
       <div class="chips" id="objMaterials" role="radiogroup" aria-labelledby="objMatLabel"></div>
     </section>
 
-    <section class="setting solid-part" id="objForcesSection">
+    <section data-otab="props" class="setting solid-part only-big" id="objDensitySection">
+      <div class="setting-top">
+        <label for="objDensity" data-i18n="density">Πυκνότητα</label>
+        <output id="objDensityOut" for="objDensity"></output>
+      </div>
+      <input type="range" id="objDensity" min="0" max="1000" step="1">
+      <div class="ticks"><span data-i18n="densityLow">Σαν φελλός</span><span data-i18n="densityHigh">Σαν μόλυβδος</span></div>
+      <p class="obj-weight" id="objDensityCalc"></p>
+      <p class="help" data-i18n="densityHelp"></p>
+    </section>
+
+    <section data-otab="watch" class="setting solid-part" id="objForcesSection">
       <span class="setting-label" id="objForcesLabel">Δυνάμεις</span>
       <div class="chips">
         <button type="button" id="objForces" aria-pressed="false" aria-describedby="objForcesLabel"><span id="objForcesText">Δείξε τις δυνάμεις</span></button>
@@ -398,7 +496,7 @@
       <p class="help" id="objForcesHelp"></p>
     </section>
 
-    <section class="setting solid-part not-small" id="objEnergySection">
+    <section data-otab="watch" class="setting solid-part not-small" id="objEnergySection">
       <span class="setting-label" data-i18n="energy">Ενέργεια</span>
       <div class="chips">
         <button type="button" id="objEnergy" aria-pressed="false"><span data-i18n="showEnergy">Δείξε την ενέργεια</span></button>
@@ -406,16 +504,17 @@
       <p class="help" id="objEnergyHelp"></p>
     </section>
 
-    <section class="setting solid-part" id="objMotionSection">
+    <section data-otab="watch" class="setting solid-part" id="objMotionSection">
       <span class="setting-label" id="objMotionLabel">Ίχνος και ταχύτητα</span>
       <div class="chips">
         <button type="button" id="objTrail" aria-pressed="false"><span id="objTrailText">Δείξε το ίχνος</span></button>
         <button type="button" id="objVelocity" class="not-small" aria-pressed="false"><span data-i18n="showVelocity">Δείξε την ταχύτητα</span></button>
+        <button type="button" id="objMeasure" class="only-big" aria-pressed="false"><span data-i18n="showMeasure">Πίνακας μετρήσεων</span></button>
       </div>
       <p class="help" id="objMotionHelp"></p>
     </section>
 
-    <section class="setting solid-part not-small" id="objAxleSection" hidden>
+    <section data-otab="props" class="setting solid-part not-small" id="objAxleSection" hidden>
       <span class="setting-label" id="objAxleLabel" data-i18n="axleFriction">Τριβή στον άξονα</span>
       <div class="chips" role="radiogroup" aria-labelledby="objAxleLabel">
         <button type="button" role="radio" data-obj-axle="none"><span data-i18n="axleNone">Καθόλου</span></button>
@@ -425,7 +524,7 @@
       <p class="help" id="objAxleHelp"></p>
     </section>
 
-    <section class="setting solid-part" id="objDeformSection">
+    <section data-otab="props" class="setting solid-part" id="objDeformSection">
       <span class="setting-label" data-i18n="deformLabel">Παραμόρφωση</span>
       <div class="chips">
         <button type="button" id="objDeform" aria-pressed="false"><span data-i18n="showDeform">Βουλιάζει στα χτυπήματα</span></button>
@@ -433,7 +532,7 @@
       <p class="help" id="objDeformHelp"></p>
     </section>
 
-    <section class="setting solid-part not-small" id="objTempSection">
+    <section data-otab="watch" class="setting solid-part only-big" id="objTempSection">
       <span class="setting-label" data-i18n="temperature">Θερμοκρασία</span>
       <div class="chips">
         <button type="button" id="objTemp" aria-pressed="false"><span data-i18n="showTemp">Θερμόμετρο</span></button>
@@ -441,7 +540,7 @@
       <p class="help" id="objTempHelp"></p>
     </section>
 
-    <section class="setting solid-part">
+    <section data-otab="props" class="setting solid-part">
       <span class="setting-label" data-i18n="mobilityLabel">Κίνηση σώματος</span>
       <div class="chips">
         <button type="button" data-obj-fixed="false"><span data-i18n="movable">Κινητό</span></button>
@@ -603,6 +702,10 @@
       </button>
     </div>
     <div class="crayons" role="radiogroup" aria-label="Υλικό" data-i18n-aria="materialLabel" id="crayons"></div>
+    <button type="button" class="mat-grid-btn" id="matGridBtn" aria-expanded="false" aria-controls="crayons">
+      <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+      <span data-i18n="allMaterials">Όλα τα υλικά</span>
+    </button>
     <div class="fixed-toggle" role="group" aria-label="Κίνηση σώματος" data-i18n-aria="mobilityLabel">
       <button type="button" data-fixed="false" aria-pressed="true">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="10" r="5"/><path d="M6 20h12" stroke-dasharray="2 3"/></svg>
@@ -615,15 +718,32 @@
     </div>
   </footer>
 
-  <p class="hint" id="hint" data-i18n="hintStart">Ζωγράφισε κάτι με την κηρομπογιά και πάτησε Έναρξη για να δεις τι θα γίνει.</p>
+  <p class="hint" id="hint" role="status" aria-live="polite" data-i18n="hintStart">Ζωγράφισε κάτι με την κηρομπογιά και πάτησε Έναρξη για να δεις τι θα γίνει.</p>
 
-  <div class="modal" id="clearModal" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="clearTitle">
-      <p id="clearTitle" data-i18n="clearQuestion">Θέλεις να σβήσεις όλο το φύλλο; Αν το μετανιώσεις, η αναίρεση τα φέρνει όλα πίσω.</p>
-      <div class="modal-actions">
-        <button type="button" id="clearCancel" data-i18n="cancel">Άκυρο</button>
-        <button type="button" id="clearConfirm" class="danger" data-i18n="clearConfirm">Σβήσιμο όλων</button>
+  <div class="reflect" id="reflectBar" role="group" aria-labelledby="reflectQ" hidden>
+    <p id="reflectQ" data-i18n="reflectQ">Έγινε όπως το πρόβλεψες;</p>
+    <div class="reflect-actions">
+      <button type="button" id="reflectYes"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span data-i18n="reflectYes">Το βρήκα</span></button>
+      <button type="button" id="reflectNo"><svg viewBox="0 0 24 24"><path d="M4 9c2.5-2.5 5.5-2.5 8 0s5.5 2.5 8 0M4 15c2.5-2.5 5.5-2.5 8 0s5.5 2.5 8 0"/></svg><span data-i18n="reflectNo">Έγινε αλλιώς</span></button>
+    </div>
+  </div>
+
+  <div class="twin-panel" id="twinPanel" hidden>
+    <div class="twin-cards">
+      <section class="twin-card"><h3><b data-i18n="twinA">Α</b><span data-i18n="twinWorldA">Κόσμος Α</span></h3><ul id="twinListA"></ul></section>
+      <section class="twin-card"><h3><b data-i18n="twinB">Β</b><span data-i18n="twinWorldB">Κόσμος Β</span></h3><ul id="twinListB"></ul></section>
+    </div>
+    <p class="twin-note" id="twinNote" data-i18n="twinNote"></p>
+    <p class="twin-warn" id="twinWarn" hidden></p>
+  </div>
+
+  <div class="modal" id="examplesModal" hidden>
+    <div class="modal-card examples-card" role="dialog" aria-modal="true" aria-labelledby="examplesTitle">
+      <div class="examples-head">
+        <p id="examplesTitle" data-i18n="examplesTitle">Έτοιμα πειράματα</p>
+        <button type="button" class="close" id="examplesClose" data-i18n-aria="close" aria-label="Κλείσιμο"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
+      <div class="examples-grid" id="examplesGrid"></div>
     </div>
   </div>
 
@@ -648,12 +768,34 @@
     </div>
   </div>
 
-  <div class="modal" id="loadModal" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="loadTitle">
-      <p id="loadTitle" data-i18n="loadQuestion"></p>
+  <div class="modal" id="guideOffer" hidden>
+    <div class="modal-card level-card" role="dialog" aria-modal="true" aria-labelledby="guideOfferTitle">
+      <p id="guideOfferTitle" data-i18n="guideOfferTitle">Θέλεις να γνωρίσεις την εφαρμογή;</p>
+      <div class="level-options guide-options">
+        <button type="button" id="offerTour">
+          <svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="16"/><path d="M30 18l-4 8-8 4 4-8z"/></svg>
+          <b data-i18n="tourName">Ξενάγηση</b>
+          <span data-i18n="tourWhat"></span>
+        </button>
+        <button type="button" id="offerTutorial">
+          <svg viewBox="0 0 48 48"><path d="M10 38c6-2 10-8 14-14s10-12 16-14"/><path d="M30 8l10 2-2 10"/></svg>
+          <b data-i18n="tutorialName">Οδηγός</b>
+          <span data-i18n="tutorialWhat"></span>
+        </button>
+      </div>
+      <p class="help" data-i18n="guideLater"></p>
       <div class="modal-actions">
-        <button type="button" id="loadCancel" data-i18n="cancel">Άκυρο</button>
-        <button type="button" id="loadConfirm" class="danger" data-i18n="loadConfirm">Άνοιγμα</button>
+        <button type="button" id="offerLater" data-i18n="notNow">Όχι τώρα</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="confirmModal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirmText">
+      <p id="confirmText"></p>
+      <div class="modal-actions">
+        <button type="button" id="confirmCancel" data-i18n="cancel">Άκυρο</button>
+        <button type="button" id="confirmOk" class="danger"></button>
       </div>
     </div>
   </div>

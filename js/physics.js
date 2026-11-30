@@ -8,6 +8,33 @@ import { gravityFrame, poolLevel, poolQuads, poolContains, makeWave, waveAround,
 
 export const STEP = 1 / 60;
 
+// Τριβή ανάμεσα σε δύο υλικά. Η μηχανή συνδυάζει τους συντελεστές των δύο επιφανειών.
+// Μέχρι την 0.3 κρατούσε τον μικρότερο, οπότε το λάστιχο πάνω σε ξύλο γλιστρούσε όσο
+// το ξύλο πάνω σε ξύλο. Τώρα κάθε επιφάνεια παίρνει τη ρίζα του συντελεστή της και η
+// μηχανή τις πολλαπλασιάζει, οπότε το ζευγάρι έχει τον γεωμετρικό μέσο √(μ1·μ2), τον
+// κανόνα που χρησιμοποιεί και το Box2D. Λάστιχο σε ξύλο 0,6, λάστιχο σε πάγο 0,16,
+// πάγος σε πάγο 0,03, κοντά στις τιμές των πινάκων για αυτά τα ζευγάρια. Ένας πίνακας
+// για κάθε ζευγάρι θα ήταν ακριβέστερος, αλλά η μηχανή στον φυλλομετρητή δεν αφήνει να
+// αλλάξει η τριβή κάθε επαφής χωριστά.
+const surface = (mu) => Math.sqrt(Math.max(mu, 0));
+const FRICTION_RULE = RAPIER.CoefficientCombineRule.Multiply;
+
+// Αντίσταση του αέρα ανάλογα με το σχήμα. Ένας κύκλος του φύλλου είναι ένας κύλινδρος
+// με το πάχος του σώματος, με συντελεστή 1,2. Μια επίπεδη πλάκα κάθετα στον αέρα έχει 2.
+// Τα άλλα σχήματα είναι ανάμεσα, ανάλογα με το πόσο λείπουν από τον κύκλο τους. Το
+// πλάτος που βλέπει ο αέρας είναι το πλάτος του σώματος κάθετα στην κίνησή του, οπότε
+// ένα φύλλο χαρτί που πέφτει οριζόντιο φρενάρει πολύ και ένα που πέφτει όρθιο λίγο.
+const CD_ROUND = 1.2;
+const CD_FLAT = 2.0;
+function dragShapeOf(s) {
+  if (s.kind === 'circle') return { src: s.r, w: 2 * s.r, cd: CD_ROUND, pts: null, pad: 0 };
+  const pts = s.points && s.points.length ? convexHull(s.points) : null;
+  if (!pts || pts.length < 2) return { src: s.points, w: 2 * (s.radius || 0.01), cd: CD_ROUND, pts: null, pad: 0 };
+  const R = Math.max(s.radius || 0, 1e-6);
+  const fill = pts.length >= 3 ? Math.min(1, Math.abs(signedArea(pts)) / (Math.PI * R * R)) : 0;
+  return { src: s.points, pts, pad: s.kind === 'line' ? 2 * (s.lineR || 0) : 0, cd: CD_ROUND + (CD_FLAT - CD_ROUND) * (1 - fill) };
+}
+
 // Πόσο σφιχτά κρατά ο κινητήρας μιας πινέζας την ταχύτητά του.
 export let MOTOR_STRENGTH = 30;
 export function setMotorStrength(v) { MOTOR_STRENGTH = v; }
@@ -223,6 +250,21 @@ export class Physics {
     this.gravity = { x: 0, y: GRAVITY };
     this.air = AIR_DENSITY;
     this.wind = { x: 0, y: 0 };
+    // Ο ιδανικός κόσμος, χωρίς απώλειες ενέργειας. Δεν υπάρχουν αέρας, τριβή, αντίσταση
+    // στην κύλιση και στους άξονες, απόσβεση στα ελατήρια και παραμόρφωση, και οι
+    // αναπηδήσεις δεν χάνουν ύψος. Μόνο τα υγρά φρενάρουν όπως πάντα. Ο κόσμος Β έχει
+    // τον δικό του.
+    this.lossless = false;
+    this.surfMode = new WeakMap();
+    // Τα σώματα που ήταν μέσα σε υγρό στο τελευταίο βήμα.
+    this.wet = new Set();
+    this.eRef = new WeakMap();
+    // Ο Δίδυμος κόσμος. Τα σώματα του κόσμου Β έχουν δική τους βαρύτητα, αέρα, άνεμο
+    // και δάπεδο. Η εφαρμογή λέει ποια σώματα ανήκουν στον Β, με το inB.
+    this.twin = null;
+    this.inB = new WeakSet();
+    this.walls = null;
+    this.floorB = null;
     this.dt = STEP;
     // Ένα ακίνητο σώμα στην αρχή των αξόνων, για πινέζες και σχοινιά δεμένα στο φύλλο.
     this.anchor = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
@@ -262,6 +304,315 @@ export class Physics {
     // ξοδεύτηκε σε παραμορφώσεις από την Έναρξη.
     this.impacts = [];
     this.deformEnergy = 0;
+    this.dragShape = new WeakMap();
+  }
+
+  // Συντελεστής επί επιφάνεια που βλέπει ο αέρας, για ένα σώμα που κινείται ως προς τον
+  // αέρα με ταχύτητα (vx, vy).
+  dragCdA(o, b, vx, vy) {
+    const s = o.spec;
+    let d = this.dragShape.get(s);
+    if (!d || d.src !== (s.kind === 'circle' ? s.r : s.points)) {
+      d = dragShapeOf(s);
+      this.dragShape.set(s, d);
+    }
+    if (!d.pts) return d.cd * d.w * s.thickness;
+    const sp = Math.hypot(vx, vy);
+    if (!(sp > 0)) return 0;
+    const a = b.rotation(), ca = Math.cos(a), sa = Math.sin(a);
+    // Η κίνηση στο σύστημα του σώματος, και η κάθετός της.
+    const lx = (ca * vx + sa * vy) / sp, ly = (-sa * vx + ca * vy) / sp;
+    let lo = Infinity, hi = -Infinity;
+    for (const [x, y] of d.pts) {
+      const p = -x * ly + y * lx;
+      if (p < lo) lo = p;
+      if (p > hi) hi = p;
+    }
+    return d.cd * (hi - lo + d.pad) * s.thickness;
+  }
+
+  // Η βαρύτητα του κόσμου όπου ανήκει ένα σώμα.
+  gOf(b) {
+    return this.twin && b && this.inB.has(b) ? this.twin.gravity : this.gravity;
+  }
+
+  // Τρέχει κάτι με τη βαρύτητα, τον αέρα και τον άνεμο του κόσμου Β. Οι δύο κόσμοι
+  // απέχουν αρκετά για να μην αγγίζονται, οπότε ό,τι γίνεται στον καθένα, ο αέρας,
+  // το νερό και η άνωση, υπολογίζεται χωριστά με τους δικούς του νόμους.
+  inWorldB(fn) {
+    const keep = [this.gravity, this.air, this.wind, this.lossless];
+    this.gravity = this.twin.gravity;
+    this.air = this.twin.air;
+    this.wind = this.twin.wind;
+    this.lossless = this.twin.lossless;
+    try { return fn(); } finally { [this.gravity, this.air, this.wind, this.lossless] = keep; }
+  }
+
+  // Η μηχανική ενέργεια ενός σώματος, κινητική και δυναμική, στη βαρύτητα του κόσμου του.
+  mechOf(b) {
+    const v = b.linvel(), w = b.angvel(), m = b.mass(), c = b.worldCom(), g = this.gOf(b);
+    return 0.5 * m * (v.x * v.x + v.y * v.y) + 0.5 * b.principalInertia() * w * w - m * (g.x * c.x + g.y * c.y);
+  }
+
+  // Στον κόσμο χωρίς απώλειες η μηχανή δεν κρατά μόνη της σταθερή την ενέργεια. Με πλήρη
+  // αναπήδηση υπολογίζει το χτύπημα με την ταχύτητα λίγο πριν από την επαφή, οπότε μια
+  // μπάλα ανέβαινε από 2,06 σε 2,43 m σε επτά αναπηδήσεις, ενώ κάποιες φορές ένα χτύπημα
+  // έχανε ως και το ένα τέταρτο της ενέργειας. Και στην πτήση ο υπολογισμός χάνει λίγη
+  // ενέργεια σε κάθε βήμα, περίπου 0,6% σε κάθε αναπήδηση.
+  //
+  // Γι' αυτό κάθε σώμα του κόσμου χωρίς απώλειες έχει μια ενέργεια αναφοράς, το eRef, την
+  // ενέργεια που είχε όταν άρχισε να κινείται ελεύθερα. Μετά από κάθε βήμα, κάθε ομάδα
+  // σωμάτων που αγγίζονται ή είναι δεμένα μεταξύ τους έχει ακριβώς το άθροισμα των αναφορών
+  // της, μαζί με την ενέργεια των ελατηρίων της, και οι ταχύτητες αλλάζουν όσο χρειάζεται.
+  // Έτσι κρατούν την ενέργειά τους και το εκκρεμές και το ελατήριο, που ο υπολογισμός του
+  // φρενάρει λίγο. Τα σώματα με κινητήρα ή γρανάζια, μέσα σε υγρό, στο Χέρι ή που αγγίζουν
+  // σώματα του άλλου κόσμου δεν διορθώνονται, γιατί εκεί η ενέργεια αλλάζει στ' αλήθεια,
+  // και ξεκινούν νέα αναφορά όταν ελευθερωθούν.
+  energyBefore(bodies) {
+    const busy = new Set();
+    const dyn = (o) => (o && o.body && !o.body.still && o.body.isDynamic() ? o.body : null);
+    for (const o of bodies) if (o.spec.gear) busy.add(o.body.handle);
+    for (const j of this.links.values()) if (j.motor) for (const o of [j.a, j.b]) { const b = dyn(o); if (b) busy.add(b.handle); }
+    if (this.grab && this.grab.body) busy.add(this.grab.body.handle);
+    for (const b of this.wet) busy.add(b.handle);
+    // Οι συνδέσεις ενώνουν τα σώματα σε ομάδες, όπως οι επαφές, γιατί περνούν ενέργεια από
+    // το ένα στο άλλο. Τα ελατήρια έχουν και τη δική τους ενέργεια, την ελαστική.
+    const ties = new Map();
+    const tie = (o1, o2) => {
+      const b1 = dyn(o1), b2 = dyn(o2);
+      if (!b1 || !b2) return;
+      if (!ties.has(b1.handle)) ties.set(b1.handle, []);
+      if (!ties.has(b2.handle)) ties.set(b2.handle, []);
+      ties.get(b1.handle).push(b2);
+      ties.get(b2.handle).push(b1);
+    };
+    for (const j of this.links.values()) tie(j.a, j.b);
+    for (const h of this.pulleyRopes) {
+      const all = [h.rope.a, h.rope.b, ...(h.rope.via || [])];
+      for (let i = 1; i < all.length; i++) tie(all[0], all[i]);
+    }
+    const springs = [];
+    for (const sp of this.springs) {
+      const j = sp.spring;
+      tie(j.a, j.b);
+      const ends = [dyn(j.a), dyn(j.b)].filter(Boolean);
+      if (ends.length) springs.push({ j, ends, E0: this.springE(j) });
+    }
+    const out = new Map();
+    for (const o of bodies) {
+      const b = o.body;
+      if (b.isSleeping() || !this.freeOf(b)) { this.eRef.delete(b); continue; }
+      const v = b.linvel(), w = b.angvel();
+      const K0 = 0.5 * b.mass() * (v.x * v.x + v.y * v.y) + 0.5 * b.principalInertia() * w * w;
+      out.set(b.handle, { b, E: busy.has(b.handle) ? null : this.mechOf(b), K0, pre: this.touchesOf(b), ties: ties.get(b.handle) || [] });
+    }
+    return { bodies: out, springs };
+  }
+
+  // Το φορτίο σε μια ζυγαριά, η δύναμη που της ασκούν όσα ακουμπούν πάνω της στη διεύθυνση
+  // της βαρύτητας, σε N, από τις ωθήσεις των επαφών στο τελευταίο βήμα. Η μηχανή δίνει τις
+  // ωθήσεις (n+1)/n φορές μεγαλύτερες, όπου n οι γύροι του λύτη, όπως και στις δυνάμεις.
+  // Τα σώματα που ακουμπούν μένουν ξύπνια, ώστε οι επαφές να υπολογίζονται σε κάθε βήμα.
+  loadOn(body) {
+    const g = this.gOf(body), gm = Math.hypot(g.x, g.y);
+    if (!(gm > 0)) return 0;
+    const ux = g.x / gm, uy = g.y / gm;
+    let J = 0;
+    const wake = [];
+    for (let i = 0; i < body.numColliders(); i++) {
+      const col = body.collider(i);
+      this.world.contactPairsWith(col, (other) => {
+        const ob = other.parent();
+        if (!ob || !ob.isDynamic()) return;
+        if (ob.isSleeping()) wake.push(ob);
+        this.world.contactPair(col, other, (m) => {
+          const n = m.normal();
+          const proj = Math.abs(n.x * ux + n.y * uy);
+          for (let k = 0; k < m.numContacts(); k++) J += m.contactImpulse(k) * proj;
+        });
+      });
+    }
+    for (const b of wake) b.wakeUp();
+    const n = Math.max(this.world.integrationParameters.numSolverIterations || 1, 1);
+    return (J * n) / (n + 1) / this.dt;
+  }
+
+  // Η ελαστική ενέργεια ενός ελατηρίου, ½·k·x².
+  springE(j) {
+    const pt = (o, l) => {
+      if (!o) return { x: l[0], y: l[1] };
+      const p = o.body.translation(), a = o.body.rotation(), c = Math.cos(a), s = Math.sin(a);
+      return { x: p.x + l[0] * c - l[1] * s, y: p.y + l[0] * s + l[1] * c };
+    };
+    const A = pt(j.a, j.la), B = pt(j.b, j.lb);
+    const x = Math.hypot(B.x - A.x, B.y - A.y) - j.length;
+    return 0.5 * j.k * x * x;
+  }
+
+  // Με τι ακουμπά ένα σώμα: αν αγγίζει κάτι ακίνητο, και ποια κινητά σώματα αγγίζει.
+  touchesOf(b) {
+    const out = { any: false, dyn: [] };
+    for (let i = 0; i < b.numColliders(); i++) {
+      const col = b.collider(i);
+      this.world.contactPairsWith(col, (other) => {
+        let n = 0;
+        this.world.contactPair(col, other, (m) => { n += m.numContacts(); });
+        if (!n) return;
+        out.any = true;
+        const ob = other.parent();
+        if (ob && ob.isDynamic()) out.dyn.push(ob);
+      });
+    }
+    return out;
+  }
+
+  keepEnergy({ bodies: before, springs }) {
+    const seen = new Set(), none = { any: false, dyn: [] };
+    const kin = (b) => { const v = b.linvel(), w = b.angvel(); return 0.5 * b.mass() * (v.x * v.x + v.y * v.y) + 0.5 * b.principalInertia() * w * w; };
+    // Η ελαστική ενέργεια κάθε ελατηρίου μοιράζεται στα κινητά άκρα του.
+    const springShare = (b, key) => {
+      let e = 0;
+      for (const sp of springs) if (sp.ends.includes(b)) e += sp[key] / sp.ends.length;
+      return e;
+    };
+    for (const sp of springs) sp.E1 = this.springE(sp.j);
+    for (const [h0, r0] of before) {
+      if (seen.has(h0)) continue;
+      seen.add(h0);
+      const group = [], stack = [r0.b];
+      let ok = true, touching = false;
+      while (stack.length) {
+        const b = stack.pop();
+        const r = before.get(b.handle);
+        if (!r || r.E === null) ok = false;
+        group.push(b);
+        // Η αναπήδηση γίνεται συχνά στο βήμα μετά την πρώτη επαφή, όταν το σώμα έχει ήδη
+        // φύγει από το δάπεδο, οπότε μετρούν οι επαφές και πριν και μετά το βήμα.
+        const now = this.touchesOf(b), pre = r ? r.pre : none;
+        if (now.any || pre.any) touching = true;
+        for (const ob of [...now.dyn, ...pre.dyn, ...(r ? r.ties : [])]) {
+          if (!before.has(ob.handle)) { ok = false; continue; }
+          if (!seen.has(ob.handle)) { seen.add(ob.handle); stack.push(ob); }
+        }
+      }
+      if (!ok) { for (const b of group) this.eRef.delete(b); continue; }
+      const own = springs.filter((sp) => sp.ends.some((e) => group.includes(e)));
+      let ref = 0, E1 = 0, K1 = 0, K0 = 0, M = 0;
+      for (const b of group) {
+        K0 += before.get(b.handle).K0;
+        if (!this.eRef.has(b)) this.eRef.set(b, before.get(b.handle).E + springShare(b, 'E0'));
+        ref += this.eRef.get(b);
+        E1 += this.mechOf(b);
+        K1 += kin(b);
+        M += b.mass();
+      }
+      for (const sp of own) E1 += sp.E1;
+      const target = K1 + ref - E1;
+      // Ένα σώμα σχεδόν ακίνητο δεν παίρνει κίνηση από το πουθενά. Η διόρθωση γίνεται σε κάθε
+      // βήμα, γιατί με περιθώριο 0,2% της κινητικής το σύνολο στις ράβδους πήγαινε από 697 σε
+      // 698 J και πίσω.
+      // Μια ομάδα που χρειάζεται πάνω από τετραπλάσια κινητική από όση έχει, και δεν είχε
+      // ούτε πριν από το βήμα, δεν κινείται στ' αλήθεια, όπως μια στοίβα που ηρεμεί και
+      // βουλιάζει λίγο στο δάπεδο. Εκεί η διόρθωση θα φούσκωνε σε κάθε βήμα τις ελάχιστες
+      // ταχύτητές της και τα κουτιά θα πετάγονταν, οπότε η ομάδα κρατά όση ενέργεια έχει.
+      // Ένα σώμα που κινούνταν γρήγορα και σταμάτησε απότομα σε ένα χτύπημα, όπως ένα
+      // κιβώτιο στις τροχαλίες, διορθώνεται, το πολύ ×3 στην ταχύτητα σε κάθε βήμα, και ό,τι
+      // λείπει ακόμη μένει στην αναφορά για το επόμενο βήμα.
+      const still = K1 < 0.5 * M * 0.005 ** 2 || target <= 0 || (target > 4 * K1 && K0 < 0.25 * target);
+      let Enow = E1;
+      if (!still && Math.abs(target - K1) > 1e-6 * K1) {
+        // Όταν μια γερτή σανίδα χτυπά με τη γωνία της, η μηχανή κρατά για ένα βήμα μόνο το ένα
+        // τρίτο της κινητικής, και η ταχύτητα θέλει ×1,6. Με όριο ×1,5 η ενέργεια γύριζε στο
+        // επόμενο βήμα, αλλά η Θερμότητα, που μόνο ανεβαίνει, κρατούσε 276 J που δεν χάθηκαν.
+        const f = Math.min(Math.sqrt(target / K1), 3);
+        for (const b of group) {
+          const v = b.linvel();
+          b.setLinvel({ x: v.x * f, y: v.y * f }, false);
+          b.setAngvel(b.angvel() * f, false);
+        }
+        Enow += K1 * (f * f - 1);
+      }
+      // Η νέα αναφορά κάθε σώματος. Μένει ίδιο το σύνολο της ομάδας, και ό,τι δεν
+      // διορθώθηκε μοιράζεται ίσα. Ένα σχεδόν ακίνητο σώμα κρατά όση ενέργεια έχει.
+      // Μια ομάδα που χρειάζεται πολύ περισσότερη κινητική από όση έχει, όπως ένα εκκρεμές
+      // τη στιγμή που σταματά στο άκρο της αιώρησης, κρατά την αναφορά της, και η διαφορά
+      // διορθώνεται μόλις αρχίσει πάλι να κινείται. Αν η αναφορά άλλαζε εκεί, το εκκρεμές
+      // έχανε σε κάθε άκρο λίγη ενέργεια, 0,4 J σε 10 δευτερόλεπτα, και το σύνολο στις ράβδους
+      // πήγαινε από 2.454 σε 2.453 J. Αυτό γίνεται μόνο σε ομάδες που δεν ακουμπούν τίποτα,
+      // όπως ένα εκκρεμές. Μια στοίβα που κάθεται στο δάπεδο κρατά όση ενέργεια έχει, γιατί
+      // αλλιώς, όταν τη χτυπούσε ένα άλλο σώμα, έπαιρνε 1,8 J από το πουθενά.
+      if (still && target > 0 && !touching) continue;
+      const rest = still ? 0 : (ref - Enow) / group.length;
+      for (const b of group) this.eRef.set(b, this.mechOf(b) + springShare(b, 'E1') + rest);
+    }
+  }
+
+
+
+  // Αν ένα σώμα ανήκει σε κόσμο χωρίς απώλειες.
+  freeOf(b) {
+    return this.twin && b && this.inB.has(b) ? this.twin.lossless : this.lossless;
+  }
+
+  setLossless(on) {
+    this.lossless = !!on;
+    this.eRef = new WeakMap();
+    this.wakeAll();
+  }
+
+  // Η τριβή και η αναπήδηση κάθε σώματος, για τον κόσμο όπου βρίσκεται. Χωρίς απώλειες
+  // η τριβή είναι μηδέν και η αναπήδηση πλήρης. Ο κανόνας του γινομένου για την τριβή και
+  // του μεγαλύτερου για την αναπήδηση κάνουν το ίδιο κάθε ζευγάρι όπου μπαίνει το σώμα,
+  // και με το δάπεδο και με τα ακίνητα σώματα. Αλλάζει μόνο όταν αλλάξει ο κόσμος.
+  applySurfaces(bodies) {
+    for (const o of bodies) {
+      const b = o.body, free = this.freeOf(b);
+      if (this.surfMode.get(b) === free) continue;
+      this.surfMode.set(b, free);
+      const mat = o.spec.mat || MATERIAL_BY_ID[o.spec.material];
+      if (!mat) continue;
+      for (let i = 0; i < b.numColliders(); i++) {
+        const col = b.collider(i);
+        col.setFriction(free ? 0 : surface(mat.friction));
+        col.setRestitution(free ? 1 : mat.restitution);
+      }
+      b.wakeUp();
+    }
+  }
+
+  splitB(list) {
+    const a = [], b = [];
+    for (const o of list) (this.inB.has(o.body) ? b : a).push(o);
+    return [a, b];
+  }
+
+  // Ο κόσμος Β: πού αρχίζει, η βαρύτητά του σε m/s² και μοίρες, η πυκνότητα του αέρα,
+  // ο άνεμος και το δάπεδο. Με null ο Δίδυμος κόσμος κλείνει.
+  setTwin(tw) {
+    const had = this.twin;
+    if (!tw) {
+      this.twin = null;
+      if (had) this.setBounds(this.walls);
+      return;
+    }
+    const a = ((tw.angle || 0) * Math.PI) / 180;
+    this.twin = {
+      x: tw.x, gravity: { x: tw.g * Math.sin(a), y: tw.g * Math.cos(a) },
+      air: tw.air, wind: { x: tw.wind, y: 0 }, ground: tw.ground, lossless: !!tw.lossless,
+    };
+    if (!had || had.x !== tw.x) this.setBounds(this.walls);
+    else this.setGroundB(tw.ground);
+    this.eRef = new WeakMap();
+    this.wakeAll();
+  }
+
+  liquidsByWorld(bodies, liquids, apply) {
+    const [bA, bB] = this.splitB(bodies), [lA, lB] = this.splitB(liquids);
+    this.applyLiquids(bA, lA, apply);
+    const inner = this.innerWater, pockets = this.pocketAreas;
+    this.inWorldB(() => this.applyLiquids(bB, lB, apply));
+    this.innerWater = inner.concat(this.innerWater);
+    this.pocketAreas = pockets.concat(this.pocketAreas);
   }
 
   // Η ταχύτητα ενός σημείου του σώματος, με την περιστροφή του.
@@ -313,7 +664,7 @@ export class Physics {
     if (!was) return 0;
     const m = b.mass(), v1 = b.linvel(), w1 = b.angvel(), v0 = was.v0;
     const k1 = 0.5 * m * (v1.x * v1.x + v1.y * v1.y) + 0.5 * b.principalInertia() * w1 * w1;
-    const wg = m * (this.gravity.x * (v0.x + v1.x) + this.gravity.y * (v0.y + v1.y)) * 0.5 * this.dt;
+    const gb = this.gOf(b), wg = m * (gb.x * (v0.x + v1.x) + gb.y * (v0.y + v1.y)) * 0.5 * this.dt;
     return Math.max(0, k1 - was.k0 - wg);
   }
 
@@ -348,7 +699,7 @@ export class Physics {
       if (!(J > 0.5 * m)) continue;
       const v1 = b.linvel(), w1 = b.angvel();
       const k1 = 0.5 * m * (v1.x * v1.x + v1.y * v1.y) + 0.5 * b.principalInertia() * w1 * w1;
-      const wg = m * (this.gravity.x * (v0.x + v1.x) + this.gravity.y * (v0.y + v1.y)) * 0.5 * this.dt;
+      const gb = this.gOf(b), wg = m * (gb.x * (v0.x + v1.x) + gb.y * (v0.y + v1.y)) * 0.5 * this.dt;
       let loss = k0 + wg - k1;
       for (const ob of touched) loss -= this.kinGain(ob, before);
       const N = Math.hypot(nx, ny);
@@ -627,7 +978,8 @@ export class Physics {
         }
         const rxj = nd.r.x * J[i].y - nd.r.y * J[i].x;
         invM += (J[i].x * J[i].x + J[i].y * J[i].y) / m + (I > 0 ? (rxj * rxj) / I : 0);
-        G += J[i].x * this.gravity.x + J[i].y * this.gravity.y;
+        const gn = this.gOf(nd.b);
+        G += J[i].x * gn.x + J[i].y * gn.y;
       });
       // Οι τροχοί γυρίζουν όσο περνά το σχοινί, ακόμη κι αν είναι χαλαρό.
       let LA = 0;
@@ -666,13 +1018,13 @@ export class Physics {
   // άξονας, μ = 0,05, πολλή ένας στεγνός και σφιχτός, μ = 0,3. Η αδράνεια μετριέται ως
   // προς την πινέζα, ώστε η τριβή να μη γυρίσει ποτέ ανάποδα το σώμα.
   applyAxles() {
-    const g = Math.hypot(this.gravity.x, this.gravity.y);
     for (const [joint, j] of this.pins) {
       if (!joint.isValid()) continue;
       // Μια τροχαλία γυρίζει όσο τη γυρίζει το σχοινί, οπότε εκεί ο άξονας δεν φρενάρει.
       if (j.a && this.ropeWheels.has(j.a.body)) continue;
       const level = j.axle || 'little';
       if (level === 'none') continue;
+      if ([j.a, j.b].some((o) => o && o.body && !o.body.still && this.freeOf(o.body))) continue;
       const mu = level === 'much' ? 0.3 : 0.05;
       const tau = level === 'much' ? 5 : 40;
       const sides = [];
@@ -686,7 +1038,8 @@ export class Physics {
         const d2 = (px - com.x) ** 2 + (py - com.y) ** 2;
         const m = b.mass();
         sides.push({ b, I: b.principalInertia() + m * d2 });
-        N += m * g;
+        const gv = this.gOf(b);
+        N += m * Math.hypot(gv.x, gv.y);
         R = Math.max(R, o.spec.radius || 0);
       }
       const [A, B] = sides;
@@ -754,10 +1107,11 @@ export class Physics {
       const m = 1 / invM;
       const x = L - j.length;
       const v = (B.v.x - A.v.x) * ux + (B.v.y - A.v.y) * uy;
-      const gA = A.b ? this.gravity.x * ux + this.gravity.y * uy : 0;
-      const gB = B.b ? this.gravity.x * ux + this.gravity.y * uy : 0;
+      const gvA = this.gOf(A.b), gvB = this.gOf(B.b);
+      const gA = A.b ? gvA.x * ux + gvA.y * uy : 0;
+      const gB = B.b ? gvB.x * ux + gvB.y * uy : 0;
       const g = gB - gA;
-      const c = j.damping, k = j.k;
+      const c = this.freeOf(A.b || B.b) ? 0 : j.damping, k = j.k;
       const F = (m * (k * x + (c + k * h) * v + (beta * k * h * h + c * h) * g)) / (m + c * h + beta * k * h * h);
       if (A.b) A.b.addForceAtPoint({ x: F * ux, y: F * uy }, A.p, true);
       if (B.b) B.b.addForceAtPoint({ x: -F * ux, y: -F * uy }, B.p, true);
@@ -775,6 +1129,7 @@ export class Physics {
     const a = (angleDeg * Math.PI) / 180;
     this.gravity = { x: g * Math.sin(a), y: g * Math.cos(a) };
     this.world.gravity = this.gravity;
+    this.eRef = new WeakMap();
     this.wakeAll();
   }
 
@@ -805,30 +1160,44 @@ export class Physics {
   // όπως στον πραγματικό κόσμο. Οι τοίχοι είναι προαιρετικοί. Όταν υπάρχουν,
   // walls = { x0, x1 } λέει πού βρίσκονται και ψηλώνουν πολύ.
   setBounds(walls) {
+    this.walls = walls;
     if (this.edges) this.world.removeRigidBody(this.edges);
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const T = 2, H = 400, FAR = 4000;
-    const parts = [[0, T, FAR, T]];
+    // Με Δίδυμο κόσμο το δάπεδο είναι δύο κομμάτια, ώστε ο Β να έχει το δικό του.
+    const tw = this.twin;
+    const parts = tw ? [[tw.x - FAR, T, FAR, T], [tw.x + FAR, T, FAR, T]] : [[0, T, FAR, T]];
+    this.floorB = null;
     if (walls) parts.push([walls.x0 - T, -H, T, H], [walls.x1 + T, -H, T, H]);
     parts.forEach(([x, y, hx, hy], i) => {
       const cd = RAPIER.ColliderDesc.cuboid(hx, hy).setTranslation(x, y);
-      cd.setFriction(EDGE.friction);
+      cd.setFriction(surface(EDGE.friction));
       cd.setRestitution(EDGE.restitution);
-      cd.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min);
+      cd.setFrictionCombineRule(FRICTION_RULE);
       cd.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Max);
       const col = this.world.createCollider(cd, body);
       this.rolling.set(col.handle, EDGE.rolling);
       if (i === 0) this.floor = col;
+      if (i === 1 && tw) this.floorB = col;
     });
     this.edges = body;
     this.setGround(this.ground);
+    if (tw) this.setGroundB(tw.ground);
+  }
+
+  setGroundB(mat) {
+    if (!this.twin) return;
+    this.twin.ground = mat;
+    if (!this.floorB) return;
+    this.floorB.setFriction(surface(mat.friction));
+    this.rolling.set(this.floorB.handle, mat.rolling);
   }
 
   // Αλλάζει το υλικό του δαπέδου, χωρίς να ξαναφτιαχτεί το δάπεδο.
   setGround(mat) {
     this.ground = mat;
     if (!this.floor) return;
-    this.floor.setFriction(mat.friction);
+    this.floor.setFriction(surface(mat.friction));
     this.rolling.set(this.floor.handle, mat.rolling);
   }
 
@@ -850,9 +1219,9 @@ export class Physics {
     const add = (cd) => {
       if (!cd) return;
       cd.setDensity(density);
-      cd.setFriction(mat.friction);
+      cd.setFriction(surface(mat.friction));
       cd.setRestitution(mat.restitution);
-      cd.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min);
+      cd.setFrictionCombineRule(FRICTION_RULE);
       cd.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Max);
       const col = this.world.createCollider(cd, body);
       this.rolling.set(col.handle, mat.rolling ?? 0);
@@ -922,7 +1291,7 @@ export class Physics {
       // Χωρίς αυτό, οι ροπές από ελατήρια, άνωση και Χέρι μαζεύονταν βήμα με βήμα.
       b.resetForces(false);
       b.resetTorques(false);
-      if (this.air <= 0) continue;
+      if (this.air <= 0 || this.lossless) continue;
       // Ο αέρας φρενάρει και ό,τι γυρίζει. Μια ράβδος μήκους 2R που γυρίζει με γωνιακή
       // ταχύτητα ω δέχεται ροπή ½·ρ·C·t·ω²·R⁴/2. Ένας δίσκος σπρώχνει πολύ λιγότερο αέρα,
       // οπότε η ροπή πολλαπλασιάζεται με το πόσο λείπει το σχήμα από τον κύκλο του,
@@ -947,8 +1316,7 @@ export class Physics {
       const rx = v.x - this.wind.x, ry = v.y - this.wind.y;
       const speed = Math.hypot(rx, ry);
       if (speed < 0.01) continue;
-      const area = o.spec.charWidth * o.spec.thickness;
-      const k = 0.5 * this.air * DRAG_COEFFICIENT * area * speed;
+      const k = 0.5 * this.air * this.dragCdA(o, b, rx, ry) * speed;
       const f = Math.exp((-k / Math.max(b.mass(), 1e-12)) * this.dt);
       b.setLinvel({ x: this.wind.x + rx * f, y: this.wind.y + ry * f }, windy || !b.isSleeping());
       if (this.energyOn && !windy) this.heatSrc.air += 0.5 * b.mass() * (rx * rx + ry * ry) * (1 - f * f);
@@ -1195,6 +1563,10 @@ export class Physics {
         }
 
         if (!apply || subArea <= 0) continue;
+        this.wet.add(b);
+        // Και χωρίς απώλειες το υγρό φρενάρει όπως πάντα. Χωρίς αντίσταση και κύματα, η
+        // άνωση έδινε στα σώματα όλο και περισσότερη ενέργεια και τα πετούσε ως 6 m έξω από
+        // το νερό, κάτι που δεν μοιάζει με κανέναν κόσμο, ούτε ιδανικό.
         // Η αντίσταση εφαρμόζεται απευθείας στην ταχύτητα. Έτσι δεν μπορεί ποτέ
         // να γυρίσει ανάποδα την κίνηση, όσο πηχτό κι αν είναι το υγρό.
         const m = Math.max(b.mass(), 1e-9);
@@ -1242,7 +1614,8 @@ export class Physics {
       if (o.spec.kind === 'liquid') liquids.push(o);
       else if (!o.spec.fixed) bodies.push(o);
     }
-    this.applyLiquids(bodies, liquids, false);
+    if (this.twin) this.liquidsByWorld(bodies, liquids, false);
+    else this.applyLiquids(bodies, liquids, false);
   }
 
   step(objects) {
@@ -1263,8 +1636,23 @@ export class Physics {
       if (!rec) continue;
       for (const [key, r] of rec) if (r.kind === 'hand' || r.kind === 'air' || r.kind === 'drag') rec.delete(key);
     }
-    this.applyDrag(bodies);
-    this.applyLiquids(bodies, liquids);
+    this.wet = new Set();
+    if (this.twin) {
+      const [dA, dB] = this.splitB(bodies);
+      this.applyDrag(dA);
+      this.inWorldB(() => this.applyDrag(dB));
+      // Η μηχανή δίνει σε όλα τα σώματα τη βαρύτητα του Α. Τα σώματα του Β παίρνουν
+      // επιπλέον τη διαφορά, οπότε νιώθουν ακριβώς τη βαρύτητα του δικού τους κόσμου.
+      const gA = this.gravity, gB = this.twin.gravity;
+      for (const o of dB) {
+        const m = o.body.mass();
+        o.body.addForce({ x: m * (gB.x - gA.x), y: m * (gB.y - gA.y) }, false);
+      }
+      this.liquidsByWorld(bodies, liquids, true);
+    } else {
+      this.applyDrag(bodies);
+      this.applyLiquids(bodies, liquids);
+    }
     this.applyRolling(bodies);
     this.applySprings();
     this.applyPulleyRopes();
@@ -1276,13 +1664,14 @@ export class Physics {
       v0 = new Map();
       for (const o of watched) {
         const b = o.body, m = b.mass(), c = b.worldCom();
-        this.note(b, 'weight', 'weight', m * this.gravity.x, m * this.gravity.y, c.x, c.y);
+        const gw = this.gOf(b);
+        this.note(b, 'weight', 'weight', m * gw.x, m * gw.y, c.x, c.y);
         v0.set(b, b.linvel());
       }
     }
     const soft = [];
     for (const o of bodies) {
-      if (!deforms(o.spec) || o.body.isSleeping()) continue;
+      if (!deforms(o.spec) || o.body.isSleeping() || this.freeOf(o.body)) continue;
       const b = o.body, v = b.linvel(), w = b.angvel();
       soft.push({ o, v0: v, k0: 0.5 * b.mass() * (v.x * v.x + v.y * v.y) + 0.5 * b.principalInertia() * w * w });
     }
@@ -1296,7 +1685,10 @@ export class Physics {
         before.set(b.handle, { v0: v, k0: 0.5 * b.mass() * (v.x * v.x + v.y * v.y) + 0.5 * b.principalInertia() * w * w });
       }
     }
+    this.applySurfaces(bodies);
+    const ideal = this.lossless || (this.twin && this.twin.lossless) ? this.energyBefore(bodies) : null;
     this.world.step();
+    if (ideal) this.keepEnergy(ideal);
     if (soft.length) this.findImpacts(soft, before);
     if (this.pendingWork.length) this.finishWork();
     if (this.watch) this.finishForces(watched, v0);
@@ -1365,7 +1757,7 @@ export class Physics {
     for (const o of bodies) {
       const b = o.body;
       const w = b.angvel();
-      if (Math.abs(w) < 1e-4) continue;
+      if (Math.abs(w) < 1e-4 || this.freeOf(b)) continue;
       const R = o.spec.kind === 'circle' ? o.spec.r : o.spec.radius * 0.5;
       let torque = 0;
       for (let i = 0; i < b.numColliders(); i++) {
@@ -1416,10 +1808,11 @@ export class Physics {
     const vx = v.x - w * (py - com.y), vy = v.y + w * (px - com.x);
     const m = b.mass(), k = 14;
     let ex = g.target.x - px, ey = g.target.y - py;
-    const G = Math.hypot(this.gravity.x, this.gravity.y);
+    const gg = this.gOf(b);
+    const G = Math.hypot(gg.x, gg.y);
     if (G > 0 && g.dead > 0) {
       // Το κομμάτι της απόστασης κατά τη βαρύτητα, μείον το περιθώριο.
-      const ux = this.gravity.x / G, uy = this.gravity.y / G;
+      const ux = gg.x / G, uy = gg.y / G;
       const along = ex * ux + ey * uy;
       const kept = Math.sign(along) * Math.max(0, Math.abs(along) - g.dead);
       ex += (kept - along) * ux;
@@ -1440,6 +1833,7 @@ export class Physics {
   }
 
   placeAt(body, pose) {
+    this.eRef.delete(body);
     body.setTranslation({ x: pose.x, y: pose.y }, true);
     body.setRotation(pose.a, true);
     body.setLinvel({ x: 0, y: 0 }, true);

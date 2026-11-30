@@ -14,16 +14,20 @@ import { pourLiquid, poolContains, poolDrawSurface, blockSide, blockBottom, pool
 import { makeSprite, makeLiquidSprite, makePaper, crayonStroke, rgba, drawPin } from './crayon.js';
 import {
   dist, pathLength, resample, smooth, simplify, decompose, centroid, signedArea, bbox,
-  pointInPolygon, distToPolyline, ellipsePoints, seeded,
+  pointInPolygon, distToPolyline, ellipsePoints, seeded, convexHull,
 } from './geometry.js';
-import { inApp, saveText, startupScene, onSceneFile, initHost, PUBLIC_URL } from './host.js';
+import { inApp, saveText, saveBlob, startupScene, onSceneFile, initHost, PUBLIC_URL } from './host.js';
+import { EXAMPLES } from './examples.js';
+import { initGuide, offerGuide } from './guide.js';
 
 const canvas = document.getElementById('sheet');
 const ctx = canvas.getContext('2d');
 
 // Η έκδοση της εφαρμογής. Την αλλάζει μόνο ο δημιουργός, όταν το αποφασίσει, και
 // φαίνεται στα Σχετικά.
-const APP_VERSION = '0.2 alpha';
+const APP_VERSION = '0.3 alpha';
+const APP_YEAR = 2026;
+const APP_REPO = 'https://github.com/jslafas/PhySketch-Lab';
 
 const LINE_WIDTH_PX = 7;      // πάχος γραμμής κηρομπογιάς στην οθόνη
 const MIN_AREA_PX = 150;      // μικρότερα κλειστά σχήματα γίνονται γραμμές
@@ -60,11 +64,17 @@ const state = {
   gravityId: 'gEarth',       // η βαρύτητα
   airId: 'airNormal',        // ο αέρας
   wind: 0,                   // ο άνεμος σε m/s, θετικός προς τα δεξιά
+  losses: true,              // αν ο κόσμος έχει απώλειες ενέργειας, μόνο στην Ε΄ και ΣΤ΄
+  extremes: false,           // αν η κίνηση σταματά μόνη της στο ψηλότερο και στο χαμηλότερο σημείο
+  worldEdit: 'A',            // με Δίδυμο κόσμο, ποιου κόσμου τις ρυθμίσεις αλλάζουμε
+  twinVarCount: null,        // πόσες μεταβλητές έχουν αλλάξει, για την υπενθύμιση
   timeScale: 1,              // πόσες φορές πιο γρήγορα κυλά ο χρόνος
   marks: [],                 // τα βελάκια για σώματα έξω από το πλάνο
   selected: null,            // το σώμα που έπιασε τελευταίο το Χέρι, με λαβή περιστροφής
   panSliders: false,         // αν φαίνονται τα ρυθμιστικά μετακίνησης
   level: 'big',              // small, middle ή big, τα τρία επίπεδα ηλικίας
+  predictions: [],           // οι προβλέψεις, γραμμές ή σημεία σε μέτρα
+  twin: null,                // ο δίδυμος κόσμος: { x, dx }, το σύνορο και η απόσταση των δύο
 };
 
 // Τα τρία επίπεδα. Η φυσική του κόσμου είναι ίδια σε όλα. Αλλάζει μόνο τι βλέπει και
@@ -173,7 +183,14 @@ function undo() {
   if (!a) return;
   if (a.type === 'add') {
     detachObject(a.obj);
+  } else if (a.type === 'group') {
+    for (const o of [...a.objs].reverse()) detachObject(o);
+  } else if (a.type === 'predict') {
+    state.predictions = state.predictions.filter((s) => s !== a.stroke);
   } else if (a.type === 'remove') {
+    for (const it of [...a.items].reverse()) {
+      if (it.prediction) state.predictions.splice(Math.min(it.pindex, state.predictions.length), 0, it.prediction);
+    }
     for (const it of [...a.items].reverse()) if (it.obj) reviveObject(it.obj, it.pose, it.index);
     const back = a.items.flatMap((it) => (it.joint ? [it] : it.joints || [])).sort((x, y) => x.index - y.index);
     for (const it of back) attachJoint(it.joint, it.index);
@@ -187,6 +204,10 @@ function undo() {
     syncWorldPins(a.obj);
   } else if (a.type === 'edit') {
     applyProps(a.obj, a.before);
+  } else if (a.type === 'scene') {
+    undoScene(a, true);
+  } else if (a.type === 'world') {
+    applyWorldSnap(a.before);
   }
   redoStack.push(a);
   updateUi();
@@ -198,8 +219,16 @@ function redo() {
   if (a.type === 'add') {
     reviveObject(a.obj, a.obj.home, objects.length);
     for (const j of a.joints || []) attachJoint(j);
+  } else if (a.type === 'group') {
+    for (const o of a.objs) reviveObject(o, o.home, objects.length);
+    for (const j of a.joints) attachJoint(j);
+  } else if (a.type === 'predict') {
+    state.predictions.push(a.stroke);
   } else if (a.type === 'remove') {
-    a.items = a.items.map((it) => (it.joint ? detachJoint(it.joint) : detachObject(it.obj))).filter(Boolean);
+    a.items = a.items.map((it) => {
+      if (it.prediction) return removePrediction(it.prediction);
+      return it.joint ? detachJoint(it.joint) : detachObject(it.obj);
+    }).filter(Boolean);
   } else if (a.type === 'addJoint') {
     attachJoint(a.joint);
   } else if (a.type === 'jointEdit') {
@@ -210,6 +239,10 @@ function redo() {
     syncWorldPins(a.obj);
   } else if (a.type === 'edit') {
     applyProps(a.obj, a.after);
+  } else if (a.type === 'scene') {
+    undoScene(a, false);
+  } else if (a.type === 'world') {
+    applyWorldSnap(a.after);
   }
   undoStack.push(a);
   updateUi();
@@ -221,7 +254,9 @@ function toast(key) {
   const hint = document.getElementById('hint');
   hint.dataset.i18n = key;
   hint.textContent = t(key);
-  state.toastUntil = performance.now() + 2600;
+  // Ένα μεγάλο μήνυμα μένει περισσότερο, ώστε να προλαβαίνει κανείς να το διαβάσει.
+  const ms = Math.min(Math.max(2600, hint.textContent.length * 55), 8000);
+  state.toastUntil = performance.now() + ms;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     updateUi();
@@ -230,7 +265,7 @@ function toast(key) {
     const reset = () => { hint.dataset.i18n = 'hintStart'; hint.textContent = t('hintStart'); };
     if (!objects.length) reset();
     else toastTimer = setTimeout(() => { if (performance.now() > state.toastUntil) reset(); }, 900);
-  }, 2700);
+  }, ms + 100);
   updateUi();
 }
 
@@ -293,6 +328,10 @@ let pourSig = '';
 function liquidSig() {
   const g = physics.gravity;
   let s = `${g.x.toFixed(5)},${g.y.toFixed(5)}|${state.walls ? `${state.walls.x0},${state.walls.x1}` : ''}`;
+  if (physics.twin) {
+    const gb = physics.twin.gravity;
+    s += `|B${state.twin ? state.twin.x : ''},${gb.x.toFixed(5)},${gb.y.toFixed(5)}`;
+  }
   for (const o of objects) {
     if (!o.spec.fixed) continue;
     const p = o.body.translation();
@@ -307,7 +346,6 @@ function pourLiquids() {
   const liquids = objects.filter(isLiquid)
     .sort((a, b) => b.spec.mat.density - a.spec.mat.density || a.spec.id - b.spec.id);
   if (!liquids.length) return;
-  const frame = gravityFrame(physics.gravity);
   const solids = [], bodies = [];
   for (const o of objects) {
     if (!o.spec.fixed || isLiquid(o)) continue;
@@ -320,12 +358,14 @@ function pourLiquids() {
   for (const l of liquids) {
     const area = Math.abs(signedArea(l.spec.points));
     l.pourArea = area;
-    if (!frame) { l.pools = null; l.pourLost = 0; continue; }
+    // Κάθε υγρό χύνεται με τη βαρύτητα του κόσμου του, του Α ή του Β.
+    const lg = physics.gOf(l.body);
+    if (!gravityFrame(lg)) { l.pools = null; l.pourLost = 0; continue; }
     const src = pourSource(l, area);
     let r = { pools: [], lost: 0 };
     if (src.area > 1e-12 && src.polys.length) {
       r = pourLiquid(src.settled ? src.polys : src.polys[0], src.area,
-        { gravity: physics.gravity, floor: true, walls: state.walls, solids, bodies, prev, settled: src.settled });
+        { gravity: lg, floor: true, walls: state.walls, solids, bodies, prev, settled: src.settled });
     }
     for (const p of r.pools) {
       p.t = l.spec.thickness;
@@ -473,6 +513,8 @@ function shapeGeometry(a, b, shape) {
 
 function finishShape(a, b) {
   if (state.shape === 'gear') { createGear(b); return; }
+  if (state.shape === 'balance') { createBalance(a, b); return; }
+  if (state.shape === 'scale') { createScale(a, b); return; }
   if (['glass', 'overflow', 'basin'].includes(state.shape)) { createContainer(state.shape, a, b); return; }
   const g = shapeGeometry(a, b, state.shape);
   if (g.w < 10 && g.h < 10) return;
@@ -603,6 +645,134 @@ function createGear(px) {
   record({ type: 'add', obj, joints: [j] });
 }
 
+// Ζυγαριές
+//
+// Τα νήπια ως τη Β΄ τάξη έχουν ζυγό με δύο δίσκους, που γέρνει προς το βαρύτερο, χωρίς
+// αριθμούς. Η φάλαγγα είναι κινητή και καρφωμένη στο φύλλο με πινέζα στη μέση της, πάνω σε
+// ακίνητη βάση. Οι άκρες της είναι λίγο πιο χαμηλά από την πινέζα, ώστε άδειος ή με ίσα
+// βάρη να ισιώνει. Κάθε δίσκος κρέμεται από την άκρη της με δύο σχοινιά, που δεν
+// συγκρούονται με τίποτα, οπότε ένα σώμα μπαίνει στον δίσκο από πάνω χωρίς να σκαλώνει.
+// Όταν γέρνει πολύ, ο δίσκος ακουμπά στη φαρδιά βάση, όπως σε έναν αληθινό ζυγό.
+//
+// Από τη Γ΄ και πάνω υπάρχει ζυγαριά με ένδειξη, μια ακίνητη πλάκα πάνω σε βάση. Η ένδειξη
+// είναι η δύναμη που της ασκούν όσα ακουμπούν πάνω της, διά 9,81, σε κιλά, όπως σε μια
+// αληθινή ζυγαριά ρυθμισμένη στη Γη. Στη Σελήνη δείχνει λιγότερα, και ένα σώμα μέσα στο
+// νερό δείχνει λιγότερα από την άνωση. Για να συγκριθούν δύο σώματα ζωγραφίζονται δύο.
+
+function readyRect(a, b, wFrac, hRatio) {
+  let x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]);
+  let y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+  if (x1 - x0 < 30 || y1 - y0 < 20) {
+    // Ένα πάτημα χωρίς σύρσιμο βάζει μια ζυγαριά σε μέγεθος που φαίνεται καλά.
+    const w = Math.min(state.W, state.H) * wFrac, h = w * hRatio;
+    x0 = b[0] - w / 2; x1 = b[0] + w / 2; y0 = b[1] - h / 2; y1 = b[1] + h / 2;
+  }
+  // Κοντά στο δάπεδο, ή κάτω από αυτό, κάθεται πάνω του.
+  if (y1 > -24) { y0 -= y1; y1 = 0; }
+  return { x0, x1, y0, y1, w: x1 - x0, h: y1 - y0, cx: (x0 + x1) / 2 };
+}
+
+function balanceGeometry(a, b) {
+  const r = readyRect(a, b, 0.5, 0.62);
+  const { x0, x1, y0, w, h, cx } = r;
+  const y1 = r.y1 - LINE_WIDTH_PX / 2;
+  const P = [cx, y0 + 0.16 * h];
+  const tb = Math.max(0.035 * w, 7), d = 0.05 * h, L = 0.44 * w;
+  // Η φάλαγγα, ένα πολύ ανοιχτό Λ, σε δύο κυρτά κομμάτια.
+  const beamLeft = [[cx - L, P[1] + d - tb / 2], [cx, P[1] - tb / 2], [cx, P[1] + tb / 2], [cx - L, P[1] + d + tb / 2]];
+  const beamRight = [[cx, P[1] - tb / 2], [cx + L, P[1] + d - tb / 2], [cx + L, P[1] + d + tb / 2], [cx, P[1] + tb / 2]];
+  const beam = [beamLeft[0], beamLeft[1], beamRight[1], beamRight[2], beamRight[3], beamLeft[3]];
+  const hooks = [[cx - L * 0.96, P[1] + d + tb / 2], [cx + L * 0.96, P[1] + d + tb / 2]];
+  const pw = 0.17 * w, dep = 0.1 * h, bottom = y1 - 0.2 * h;
+  const trays = hooks.map(([hx]) => [[hx - pw, bottom - dep], [hx - pw * 0.82, bottom], [hx + pw * 0.82, bottom], [hx + pw, bottom - dep]]);
+  const stand = [[x0, y1], [cx, y1], [cx, P[1] + tb / 2 + 0.03 * h], [cx, y1], [x1, y1]];
+  return { P, beam, parts: [beamLeft, beamRight], hooks, trays, stand };
+}
+
+function scaleGeometry(a, b) {
+  const { x0, x1, y0, y1, w, h } = readyRect(a, b, 0.24, 0.42);
+  const yp = y0 + 0.2 * h, inset = 0.1 * w;
+  const plate = [[x0, y0], [x1, y0], [x1, yp], [x0, yp]];
+  const base = [[x0 + inset, yp], [x1 - inset, yp], [x1 - inset, y1], [x0 + inset, y1]];
+  const outline = [[x0, y0], [x1, y0], [x1, yp], [x1 - inset, yp], [x1 - inset, y1], [x0 + inset, y1], [x0 + inset, yp], [x0, yp]];
+  // Η οθόνη της ένδειξης, στη μέση της βάσης.
+  const display = { x: (x0 + x1) / 2, y: (yp + y1) / 2, w: (w - 2 * inset) * 0.78, h: (y1 - yp) * 0.56 };
+  return { plate, base, outline, display };
+}
+
+// Με το υλικό της κηρομπογιάς στερεών, όπως τα άλλα έτοιμα σχήματα.
+function readySpec(kind, data) {
+  const kindBefore = state.kind;
+  state.kind = 'solid';
+  const spec = makeSpec(kind, data);
+  state.kind = kindBefore;
+  return spec;
+}
+
+function lineSpecFrom(pts) {
+  const bb = bbox(pts);
+  const origin = [(bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2];
+  const k = state.ppm;
+  const spec = readySpec('line', {
+    points: toMeters(pts, origin), lineR: LINE_WIDTH_PX / 2 / k,
+    charWidth: Math.max((pathLength(pts) / k) * 0.64, 0.005),
+  });
+  spec.sheet = null;
+  return { spec, origin };
+}
+
+function createBalance(a, b) {
+  const g = balanceGeometry(a, b);
+  const k = state.ppm;
+  const objs = [], js = [];
+  const place = (spec, origin) => {
+    const obj = addObject(spec, { x: origin[0] / k, y: origin[1] / k, a: 0 });
+    if (obj) objs.push(obj);
+    return obj;
+  };
+  const st = lineSpecFrom(g.stand);
+  st.spec.fixed = true;
+  const stand = place(st.spec, st.origin);
+  const c = centroid(g.beam);
+  const beamSpec = readySpec('poly', {
+    points: toMeters(g.beam, c), parts: g.parts.map((p) => toMeters(p, c)),
+    charWidth: Math.max(bbox(g.beam).w / k / 2, 0.002),
+  });
+  beamSpec.fixed = false;
+  const beam = place(beamSpec, c);
+  if (!stand || !beam) { for (const o of objs) detachObject(o); return; }
+  js.push({ id: nextJointId++, kind: 'pin', a: beam, b: null, la: toLocal(beam, { x: g.P[0] / k, y: g.P[1] / k }), lb: [g.P[0] / k, g.P[1] / k], motor: 0 });
+  g.trays.forEach((pts, i) => {
+    const tr = lineSpecFrom(pts);
+    tr.spec.fixed = false;
+    const tray = place(tr.spec, tr.origin);
+    if (!tray) return;
+    const hook = { x: g.hooks[i][0] / k, y: g.hooks[i][1] / k };
+    for (const corner of [pts[0], pts[3]]) {
+      const w = { x: corner[0] / k, y: corner[1] / k };
+      js.push({ id: nextJointId++, kind: 'rope', a: tray, b: beam, length: Math.hypot(hook.x - w.x, hook.y - w.y), la: toLocal(tray, w), lb: toLocal(beam, hook) });
+    }
+  });
+  for (const j of js) attachJoint(j);
+  record({ type: 'group', objs, joints: js });
+}
+
+function createScale(a, b) {
+  const g = scaleGeometry(a, b);
+  const k = state.ppm;
+  const c = centroid(g.outline);
+  const local = (x, y) => [(x - c[0]) / k, (y - c[1]) / k];
+  const d = g.display;
+  const spec = readySpec('poly', {
+    points: toMeters(g.outline, c), parts: [toMeters(g.plate, c), toMeters(g.base, c)],
+    charWidth: Math.max(bbox(g.outline).w / k / 2, 0.002),
+    scaleDevice: { c: local(d.x, d.y), w: d.w / k, h: d.h / k },
+  });
+  spec.fixed = true;
+  const obj = addObject(spec, { x: c[0] / k, y: c[1] / k, a: 0 });
+  if (obj) record({ type: 'add', obj });
+}
+
 function setGearTeeth(n) {
   state.gearTeeth = Math.min(GEAR_MAX, Math.max(GEAR_MIN, n));
   $('gearTeethOut').textContent = state.gearTeeth;
@@ -644,6 +814,12 @@ function hitTestIn(px, list) {
 }
 
 function eraseAt(px) {
+  const s = hitPrediction(px);
+  if (s) {
+    const it = removePrediction(s);
+    if (it) state.drag.erased.push(it);
+    return;
+  }
   const j = hitJoint(px);
   if (j) {
     const it = detachJoint(j);
@@ -778,7 +954,9 @@ function createLink(kind, p0, p1, path) {
     j.zeta = 0.1;
     // Ένα δυναμόμετρο είναι πιο σκληρό και ηρεμεί γρήγορα, όπως ένα αληθινό. Ένα σώμα που
     // κρέμεται το τεντώνει περίπου στο 40% του μήκους του, ώστε να χωρά και διπλάσια δύναμη.
-    const g = Math.hypot(physics.gravity.x, physics.gravity.y);
+    const moving = [a, b].find((o) => o && !o.spec.fixed);
+    const gv = physics.gOf(moving && moving.body);
+    const g = Math.hypot(gv.x, gv.y);
     if (meter) {
       j.meter = true;
       if (g > 0) j.k = (m * g) / (0.4 * length);
@@ -1203,7 +1381,7 @@ function forceItems(o) {
   const b = o.body;
   const pos = b.translation(), a = b.rotation();
   const c = Math.cos(a), s = Math.sin(a);
-  const g = physics.gravity, gm = Math.hypot(g.x, g.y);
+  const g = physics.gOf(b), gm = Math.hypot(g.x, g.y);
   const items = [];
   const rec = state.sim === 'edit' ? null : physics.forcesOf(b);
   if (!rec) {
@@ -1236,27 +1414,48 @@ function forceItems(o) {
 // πιο χοντρό σκούρο βέλος. Όταν είναι σχεδόν μηδέν, ένας κύκλος στο κέντρο λέει 0 N,
 // γιατί τότε οι δυνάμεις ισορροπούν. Πριν από την Έναρξη δεν φαίνεται, γιατί τότε
 // είναι γνωστό μόνο το βάρος.
+// Το μέτρο με το οποίο συγκρίνονται οι δυνάμεις ενός σώματος, συνήθως το βάρος του.
+// Χωρίς βαρύτητα η κλίμακα δεν μπορεί να είναι η μεγαλύτερη δύναμη, γιατί τότε ακόμη
+// κι ένα ελάχιστο υπόλοιπο, όπως του Χεριού που μόλις άφησε το σώμα, θα έβγαινε ολόκληρο
+// βέλος. Το κατώτερο μέτρο είναι η δύναμη που θα έδινε στο σώμα επιτάχυνση 0,5 m/s².
+function forceRef(o, mags) {
+  const gw = physics.gOf(o.body);
+  const W = o.body.mass() * Math.hypot(gw.x, gw.y);
+  return W > 0 ? W : Math.max(...mags, o.body.mass() * 0.5);
+}
+
 function drawForces() {
   if (!physics) return;
   ctx.save();
   const k = state.ppm;
   const labels = [];
-  for (const o of objects) {
-    if (!o.spec.showForces || o.spec.fixed || isLiquid(o) || !o.body || o.body.still) continue;
+  const shown = objects.filter((o) => o.spec.showForces && !o.spec.fixed && !isLiquid(o) && o.body && !o.body.still);
+  // Μία κλίμακα για όλα τα σώματα, ώστε διπλάσια δύναμη να είναι πάντα διπλάσιο βέλος και
+  // τα βέλη δύο σωμάτων να συγκρίνονται. Πριν κάθε σώμα είχε τη δική του, και το βάρος
+  // 361 N μιας μικρής μπάλας έβγαινε πιο κοντό από το βάρος 177 N ενός μεγάλου κιβωτίου.
+  // Το βάρος του βαρύτερου σώματος έχει το μήκος που χρειάζεται το μεγαλύτερο σώμα για να
+  // βγαίνει το βέλος έξω από αυτό, 1,3 της ακτίνας του, από 48 έως 150 pixel, και τα άλλα
+  // ανάλογα. Με το μήκος της ίδιας της βαριάς μπάλας, όλα τα βέλη ενός μεγάλου κιβωτίου
+  // δίπλα της έβγαιναν μικρότερα από το κιβώτιο.
+  let gRef = 0, Lref = 0;
+  const forces = new Map();
+  for (const o of shown) {
     const items = forceItems(o);
     if (!items.length) continue;
     const mags = items.map((it) => Math.hypot(it.fx, it.fy));
-    const W = o.body.mass() * Math.hypot(physics.gravity.x, physics.gravity.y);
-    // Χωρίς βαρύτητα η κλίμακα δεν μπορεί να είναι η μεγαλύτερη δύναμη, γιατί τότε ακόμη
-    // κι ένα ελάχιστο υπόλοιπο, όπως του Χεριού που μόλις άφησε το σώμα, θα έβγαινε ολόκληρο
-    // βέλος. Το κατώτερο μέτρο είναι η δύναμη που θα έδινε στο σώμα επιτάχυνση 0,5 m/s².
-    const ref = W > 0 ? W : Math.max(...mags, o.body.mass() * 0.5);
+    const ref = forceRef(o, mags);
     if (!(ref > 0)) continue;
-    const Lref = Math.min(Math.max(boundRadius(o.spec) * k * 0.9, 34), 80);
-    const scale = Lref / ref;
+    forces.set(o, { items, mags, ref });
+    gRef = Math.max(gRef, ref);
+    Lref = Math.max(Lref, Math.min(Math.max(boundRadius(o.spec) * k * 1.3, 48), 150));
+  }
+  const scale = gRef > 0 ? Lref / gRef : 0;
+  for (const [o, { items, mags, ref }] of forces) {
     // Χωρίς τιμές, οι ετικέτες λένε μόνο το όνομα κάθε δύναμης, για τα μικρά παιδιά ή
     // για να μαντέψουν πρώτα οι μαθητές/τριες ποια δύναμη είναι μεγαλύτερη.
-    const vals = isBig() && o.spec.forceValues !== false;
+    // Οι τιμές φαίνονται μόνο όταν τις ανοίξει κανείς, ώστε τα παιδιά να συγκρίνουν πρώτα τα
+    // βέλη με το μάτι και να μαντέψουν ποια δύναμη είναι μεγαλύτερη.
+    const vals = isBig() && o.spec.forceValues === true;
     const words = !isSmall();
     const center = o.spec.forceMode !== 'point' || isSmall();
     const com = o.body.worldCom();
@@ -1377,16 +1576,21 @@ let simTime = 0;
 
 function clearTrails() {
   trails = new WeakMap();
+  measures = new WeakMap();
   simTime = 0;
 }
 
 // Μετά από κάθε βήμα του κόσμου.
+// Με μια πρόβλεψη στο φύλλο, κάθε σώμα που κινείται αφήνει ίχνος, ώστε να φαίνεται
+// δίπλα στην πρόβλεψη τι έγινε πραγματικά.
+const trailOn = (o) => o.spec.showTrail || state.predictions.length > 0;
+
 function recordTrails() {
   simTime += physics.dt;
   const slot = Math.floor(simTime / TRAIL_DOT + 1e-9);
   const near = 1 / state.ppm;
   for (const o of objects) {
-    if (!o.spec.showTrail || o.spec.fixed || isLiquid(o) || !o.body) continue;
+    if (!trailOn(o) || o.spec.fixed || isLiquid(o) || !o.body) continue;
     let tr = trails.get(o);
     if (!tr) { tr = { pts: [], slot }; trails.set(o, tr); }
     const c = o.body.worldCom();
@@ -1403,12 +1607,16 @@ function recordTrails() {
 
 // Μετά από κάθε βήμα του κόσμου.
 function afterStep() {
+  readScales();
   if (physics.impacts.length) {
     for (const imp of physics.impacts) deformObject(imp);
     physics.impacts.length = 0;
   }
   recordTrails();
   if (watchState.on) watchState.t += physics.dt;
+  if (stillCheck && simTime >= 1.2) checkStill();
+  recordMeasures();
+  if (reflect.armed && simTime >= 4) showReflect();
 }
 
 function drawTrails() {
@@ -1418,9 +1626,11 @@ function drawTrails() {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (const o of objects) {
-    if (!o.spec.showTrail || o.spec.fixed || isLiquid(o)) continue;
+    if (!trailOn(o) || o.spec.fixed || isLiquid(o)) continue;
     const tr = trails.get(o);
     if (!tr || tr.pts.length < 2) continue;
+    // Ένα αυτόματο ίχνος σώματος που σχεδόν δεν κουνήθηκε δεν σχεδιάζεται.
+    if (!o.spec.showTrail && !trailMoved(tr)) continue;
     const color = o.spec.mat.color;
     ctx.beginPath();
     tr.pts.forEach((p, i) => (i ? ctx.lineTo(p.x * k, p.y * k) : ctx.moveTo(p.x * k, p.y * k)));
@@ -1487,6 +1697,8 @@ function resetEnergy() {
   es.rate = {};
   es.cause = null;
   es.causeUntil = 0;
+  es.showD = false;
+  es.showQ = false;
 }
 
 // Από πού ήρθε η θερμότητα τελευταία. Ο αέρας, το νερό, η κύλιση, τα ελατήρια και η
@@ -1556,6 +1768,10 @@ function makeEnergyCard(target) {
   el.classList.remove('floating');
   el.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
   el.querySelector('.instrument-head').classList.remove('drag-handle');
+  // Η γραμμή για το Χέρι, το νερό και τον άνεμο ανήκει στην Ενέργεια συστήματος. Στο
+  // αντίγραφο έμενε ο αριθμός της στιγμής που άνοιξε το παράθυρο, π.χ. ότι το Χέρι έδωσε
+  // 6.367 J ενώ είχε δώσει 11.000. Το σώμα λέει μόνο του πόση ενέργεια πήρε ή έδωσε.
+  el.querySelector('.energy-flow')?.remove();
   el.dataset.win = isSpringTarget(target) ? `energyJ${target.id}` : `energyO${target.spec.id}`;
   const title = el.querySelector('.instrument-title');
   title.dataset.i18n = 'energy';
@@ -1606,7 +1822,8 @@ function layoutEnergyCards() {
     el.querySelector('.energy-who').textContent = energyName(target);
   }
   $('energyCard').hidden = !state.energy;
-  if (physics) physics.energyOn = state.energy || energyCards.size > 0;
+  // Οι απώλειες ενός σώματος μετριούνται και όταν έχει ανοιχτό πίνακα μετρήσεων.
+  if (physics) physics.energyOn = state.energy || energyCards.size > 0 || measureCards.size > 0;
 }
 
 function energyName(o) {
@@ -1614,11 +1831,93 @@ function energyName(o) {
   return t(o.spec.material);
 }
 
+// Η δυναμική ενέργεια μετριέται από τη χαμηλότερη θέση που μπορεί να πάρει το σώμα
+// πάνω στο δάπεδο, όπως μια μπάλα που ακουμπά ή ένα τούβλο ξαπλωμένο. Πριν μετριόταν από
+// το ύψος του κέντρου του, οπότε μια σανίδα που έπεφτε ξαπλωτή κρατούσε στο χτύπημα
+// δυναμική ίση με το βάρος της επί το μισό πάχος της, και η δυναμική δεν μηδενιζόταν
+// ποτέ τη στιγμή που η κινητική ήταν μέγιστη. Η αλλαγή είναι μια σταθερά για κάθε σώμα,
+// οπότε οι μεταβολές της ενέργειας και η διατήρησή της μένουν ίδιες. Ένα τούβλο όρθιο
+// έχει λίγη δυναμική, όση θα έδινε αν έπεφτε στο πλάι, όπως και στην πραγματικότητα.
+//
+// Το χαμηλότερο ύψος του κέντρου είναι η μικρότερη απόσταση του κέντρου μάζας από τις
+// πλευρές του κυρτού περιβλήματος του σχήματος, γιατί σε αυτό ακουμπά το σώμα στο δάπεδο.
+//
+// Ένα σώμα που παραμορφώνεται μετριέται με το αρχικό του σχήμα. Αλλιώς, όσο βουλιάζει και
+// απλώνει, η θέση αναφοράς θα κατέβαινε, η δυναμική θα ανέβαινε από το πουθενά και η
+// θερμότητα μιας πλαστελίνης που έπεφτε έβγαινε 24 J αντί για 56 J.
+const restCache = new WeakMap();
+function restHeight(o) {
+  const b = o.body, s = o.restShape ? { ...o.spec, ...o.restShape } : o.spec;
+  if (s.kind === 'circle') return s.r;
+  const src = s.points;
+  const hit = restCache.get(o);
+  if (hit && hit.src === src) return hit.h;
+  // Το κέντρο μάζας στο σύστημα του σώματος. Για το αρχικό σχήμα ενός σώματος που
+  // παραμορφώθηκε είναι το κέντρο του περιγράμματός του.
+  let lx, ly;
+  if (o.restShape && s.kind === 'poly') {
+    [lx, ly] = centroid(s.points);
+  } else {
+    const p = b.translation(), a = b.rotation(), c = b.worldCom();
+    const dx = c.x - p.x, dy = c.y - p.y, ca = Math.cos(a), sa = Math.sin(a);
+    lx = ca * dx + sa * dy;
+    ly = -sa * dx + ca * dy;
+  }
+  const pts = s.kind === 'poly' ? s.parts.flat() : s.points;
+  const hull = convexHull(pts);
+  let h = Infinity;
+  for (let i = 0; i < hull.length; i++) {
+    const [x0, y0] = hull[i], [x1, y1] = hull[(i + 1) % hull.length];
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    if (len < 1e-9) continue;
+    h = Math.min(h, Math.abs((x1 - x0) * (ly - y0) - (y1 - y0) * (lx - x0)) / len);
+  }
+  if (!Number.isFinite(h)) h = 0;
+  if (s.kind === 'line') h += s.lineR;
+  restCache.set(o, { src, h });
+  return h;
+}
+
+// Το ύψος του σώματος πάνω από τη χαμηλότερη θέση του, στη διεύθυνση της βαρύτητας. Με
+// λοξή βαρύτητα μετριέται ως προς την αρχή των αξόνων και μπορεί να βγει αρνητικό.
+function rawLift(o) {
+  const b = o.body, g = physics.gOf(b), gm = Math.hypot(g.x, g.y), c = b.worldCom();
+  return (gm > 0 ? -(g.x * c.x + g.y * c.y) / gm : -c.y) - restHeight(o);
+}
+const upright = (o) => { const g = physics.gOf(o.body); return Math.abs(g.x) < 1e-9 && g.y >= 0; };
+function liftOf(o) {
+  const h = rawLift(o);
+  if (upright(o)) return Math.max(0, h);
+  return h < 0 && h > -0.01 ? 0 : h;
+}
+
+// Η δυναμική και η κινητική ενέργεια ενός σώματος για τις ενδείξεις. Στο χτύπημα ένα σώμα
+// βουλιάζει για μια στιγμή μερικά εκατοστά στο δάπεδο, μια σανίδα που έπεφτε από 2 m ως
+// 8 εκατοστά. Με κατακόρυφη βαρύτητα η δυναμική τότε δεν βγαίνει αρνητική, αλλιώς η
+// μέτρηση της ενέργειας θα κατέβαζε την αρχή της και η σανίδα θα έδειχνε δυναμική όταν
+// ηρεμεί. Η ενέργεια του βυθίσματος αφαιρείται από την κινητική, γιατί αυτή τη στιγμή ένα
+// μέρος της κίνησης έχει γίνει συμπίεση, όπως σε μια πραγματική αναπήδηση. Έτσι το σύνολο
+// δεν πετάγεται στο χτύπημα, όπως πεταγόταν κατά 17 J σε ένα σώμα 1.224 J.
+function partsOf(o) {
+  const b = o.body, m = b.mass(), v = b.linvel(), w = b.angvel();
+  let K = 0.5 * m * (v.x * v.x + v.y * v.y) + 0.5 * b.principalInertia() * w * w;
+  if (pinnedAtCentre(o)) return { U: 0, K };
+  const g = physics.gOf(b), mg = m * Math.hypot(g.x, g.y);
+  const h = rawLift(o);
+  if (upright(o)) {
+    // Μια πλαστελίνη που ζουλήχτηκε έχει το κέντρο της πιο χαμηλά από το αρχικό σχήμα
+    // ξαπλωμένο. Αυτή η διαφορά δεν είναι βύθισμα αλλά μέρος της παραμόρφωσης, οπότε δεν
+    // αφαιρείται από την κινητική. Κρατιέται χωριστά, για τον λογαριασμό της θερμότητας.
+    if (h < 0 && o.restShape) return { U: 0, K, neg: mg * h };
+    if (h < 0) K = Math.max(0, K + mg * h);
+    return { U: mg * Math.max(0, h), K, neg: 0 };
+  }
+  return { U: mg * (h < 0 && h > -0.01 ? 0 : h), K, neg: 0 };
+}
+
 function bodyEnergyNow(o) {
-  const g = physics.gravity, b = o.body;
-  const m = b.mass(), c = b.worldCom(), v = b.linvel(), w = b.angvel();
-  const U = pinnedAtCentre(o) ? 0 : -m * (g.x * c.x + g.y * c.y);
-  const K = 0.5 * m * (v.x * v.x + v.y * v.y) + 0.5 * b.principalInertia() * w * w;
+  const b = o.body;
+  const { U, K } = partsOf(o);
   const D = o.deformE || 0;
   const Q = Math.max(0, (physics.heatOf.get(b) || 0) - D);
   return { U, K, D, Q };
@@ -1628,15 +1927,14 @@ function bodyEnergyNow(o) {
 // και η βαρυτική των σωμάτων, η κινητική των σωμάτων. Ό,τι λείπει από την Έναρξη χάθηκε
 // με την απόσβεση, την τριβή και τον αέρα, και δείχνεται ως θερμότητα.
 function springEnergyNow(j) {
-  const g = physics.gravity;
   const A = toWorld(j.a, j.la), B = toWorld(j.b, j.lb);
   const x = Math.hypot(B.x - A.x, B.y - A.y) - j.length;
   let U = 0.5 * j.k * x * x, Ug = 0, K = 0;
   for (const o of [j.a, j.b]) {
     if (!o || o.spec.fixed || !o.body || o.body.still) continue;
-    const b = o.body, m = b.mass(), c = b.worldCom(), v = b.linvel(), w = b.angvel();
-    if (!pinnedAtCentre(o)) Ug -= m * (g.x * c.x + g.y * c.y);
-    K += 0.5 * m * (v.x * v.x + v.y * v.y) + 0.5 * b.principalInertia() * w * w;
+    const e = partsOf(o);
+    Ug += e.U;
+    K += e.K;
   }
   return { Us: U, Ug, K };
 }
@@ -1648,7 +1946,7 @@ function springEnergyNow(j) {
 function springRestPotential(j) {
   const ends = [j.a, j.b].filter((o) => o && !o.spec.fixed && o.body && !o.body.still);
   if (ends.length !== 1) return null;
-  const o = ends[0], b = o.body, g = physics.gravity;
+  const o = ends[0], b = o.body, g = physics.gOf(b);
   const gm = Math.hypot(g.x, g.y);
   if (!(gm > 0) || !(j.k > 0)) return null;
   const mine = o === j.a ? j.la : j.lb;
@@ -1677,19 +1975,19 @@ function updateSpringCard(el, j) {
   const scale = st.max > 0 ? st.max : 1;
   const u = renderBars(el, vals, scale, false, false);
   let text = '';
-  if (state.sim !== 'edit' && st.heat > 0.01 * scale) text = isBig() ? t('springGave').replace('{e}', unitTextNote(st.heat, u)) : t('springGaveWords');
+  if (state.sim !== 'edit' && st.heat > 0.01 * scale && isBig()) text = t('springGave').replace('{e}', unitTextNote(st.heat, u));
   const note = el.querySelector('.energy-note');
   if (note.textContent !== text) note.textContent = text;
 }
 
-// Οι αριθμοί ενός παραθύρου γράφονται όλοι στην ίδια μονάδα, J ή kJ, ανάλογα με το
-// σύνολο, ώστε να συγκρίνονται με μια ματιά. Ποτέ mJ ή μJ, που δεν τα ξέρουν τα παιδιά.
-// Οι μικρές ποσότητες γράφονται με δεκαδικά.
+// Οι αριθμοί ενός παραθύρου γράφονται όλοι στην ίδια μονάδα, ώστε να συγκρίνονται με μια
+// ματιά. Ποτέ mJ ή μJ, που δεν τα ξέρουν τα παιδιά. Οι μικρές ποσότητες γράφονται με δεκαδικά.
+// Η ενέργεια γράφεται πάντα σε J, με τελεία στις χιλιάδες, π.χ. 13.000 J. Με kJ χωρίς
+// δεκαδικά, πάνω από τα 10.000 J, μια κινητική 300 J γραφόταν 0 kJ και φαινόταν ότι το
+// σώμα δεν κινείται. Τα kJ δεν είναι γνώριμα στο δημοτικό, ενώ οι χιλιάδες διαβάζονται.
 function energyUnit(total) {
-  const kilo = total >= 1e4;
-  const div = kilo ? 1e3 : 1, T = total / div;
-  const dec = T >= 10 ? 0 : T >= 1 ? 1 : T >= 0.1 ? 2 : 3;
-  return { div, name: kilo ? 'kJ' : 'J', dec };
+  const dec = total >= 10 ? 0 : total >= 1 ? 1 : total >= 0.1 ? 2 : 3;
+  return { div: 1, name: 'J', dec };
 }
 
 function unitText(J, u, dec = u.dec) {
@@ -1698,7 +1996,7 @@ function unitText(J, u, dec = u.dec) {
 }
 
 // Για τις φράσεις κάτω από τις ράβδους, με ένα δεκαδικό ακόμη όταν η ποσότητα είναι μικρή,
-// για να μη γράφει 2 kJ για 1,5 kJ.
+// για να μη γράφει 2 J για 1,5 J.
 const unitTextNote = (J, u) => unitText(J, u, u.dec === 0 && Math.abs(J) / u.div < 10 ? 1 : u.dec);
 
 // Κάθε ράβδος στρογγυλεύεται έτσι ώστε οι αριθμοί που φαίνονται να δίνουν ακριβώς το
@@ -1718,11 +2016,52 @@ function roundedParts(vals, keys, u) {
   return { parts, total: target / q };
 }
 
-function renderBars(el, vals, scale, showD, unknownQ) {
+// Μια δυναμική ή κινητική που είναι σχεδόν μηδέν γράφεται 0, ώστε στο ψηλότερο και στο
+// χαμηλότερο σημείο και σε ένα σώμα που ηρεμεί να φαίνεται καθαρά το μηδέν. Ένα σώμα
+// ζωγραφισμένο με το χέρι, που δεν είναι τέλειος κύκλος, κάθεται στο δάπεδο λίγο πιο ψηλά
+// από τη χαμηλότερη θέση του και έδειχνε 1 J δυναμική.
+//
+// Το όριο βγαίνει από την κατάσταση των σωμάτων και όχι από το σύνολο. Η κινητική γράφεται
+// 0 όταν τα σώματα κινούνται πιο αργά από 2 cm/s, και η δυναμική όταν απέχουν λιγότερο από
+// 5 χιλιοστά από τη χαμηλότερη θέση τους. Με όριο το 0,5% του συνόλου, όταν το Χέρι είχε
+// δώσει πολλή ενέργεια που έγινε θερμότητα, ένα σώμα που ακόμη κυλούσε έδειχνε κινητική 0.
+function snapLimits(list) {
+  let M = 0, W = 0;
+  for (const o of list) {
+    if (!o || o.spec.fixed || isLiquid(o) || !o.body || o.body.still) continue;
+    const g = physics.gOf(o.body), m = o.body.mass();
+    M += m;
+    W += m * Math.hypot(g.x, g.y);
+  }
+  return { u: W * 0.005, k: 0.5 * M * 0.02 ** 2 };
+}
+
+function snapTiny(vals, lim) {
+  const smallU = vals.U < lim.u, smallK = vals.K < lim.k;
+  if (smallU && smallK) {
+    // Όταν είναι μικρές και οι δύο, μηδενίζονται μαζί και το υπόλοιπο πηγαίνει στις
+    // απώλειες, αν υπάρχουν. Αν η μία έδινε το υπόλοιπο στην άλλη, η άλλη το έδινε πίσω.
+    const rest = vals.U + vals.K;
+    const key = (vals.Q || 0) >= (vals.D || 0) ? 'Q' : 'D';
+    if ((vals[key] || 0) > 0) { vals[key] += rest; vals.U = 0; vals.K = 0; }
+    else if (vals.U >= vals.K) { vals.U = rest; vals.K = 0; } else { vals.K = rest; vals.U = 0; }
+    return;
+  }
+  if (smallU && vals.U > 0) { vals.K += vals.U; vals.U = 0; }
+  if (smallK && vals.K > 0) { vals.U += vals.K; vals.K = 0; }
+}
+
+function renderBars(el, vals, scale, showD, unknownQ, showQ = true) {
   const big = isBig();
+  // Οι απώλειες ενέργειας δεν είναι στο πρόγραμμα της Γ΄ και Δ΄, οπότε εκεί οι ράβδοι
+  // δείχνουν μόνο πώς η δυναμική γίνεται κινητική και πάλι πίσω.
+  if (!big) { showD = false; showQ = false; }
   const u = energyUnit(scale);
   el.querySelector('.ebar[data-e="D"]').hidden = !showD;
-  const keys = ['U', 'K', 'D', 'Q'].filter((k) => (k !== 'D' || showD) && (k !== 'Q' || !unknownQ));
+  el.querySelector('.ebar[data-e="Q"]').hidden = !showQ;
+  // Χωρίς καμία από τις δύο ράβδους, φεύγει και ο τίτλος Απώλειες.
+  el.querySelector('.ebar-group:not(.mech)').hidden = !showD && !showQ;
+  const keys = ['U', 'K', 'D', 'Q'].filter((k) => (k !== 'D' || showD) && (k !== 'Q' || (showQ && !unknownQ)));
   const r = roundedParts(vals, keys, u);
   for (const bar of el.querySelectorAll('.ebar')) {
     const key = bar.dataset.e;
@@ -1753,6 +2092,12 @@ function updateBodyCard(el, o) {
   else st.out = st.E0 - cur;
   st.uLow = Math.min(st.uLow, e.U);
   const vals = { U: e.U - st.uLow, K: e.K, D: e.D, Q: e.Q };
+  // Όσο το σώμα δεν έδωσε ούτε πήρε ενέργεια, το σύνολο μένει ακριβώς της αρχής, όπως στην
+  // Ενέργεια συστήματος, και τα ελάχιστα λάθη του υπολογισμού πηγαίνουν στην κινητική.
+  if (isBig() && state.sim !== 'edit' && Math.abs(st.out) <= 0.002 * Math.max(st.max, 1e-9)) {
+    vals.K = Math.max(0, st.E0 - st.uLow - vals.U - vals.D - vals.Q);
+  }
+  snapTiny(vals, snapLimits([o]));
   const total = vals.U + vals.K + vals.D + vals.Q;
   st.max = state.sim === 'edit' ? total : Math.max(st.max, total);
   const scale = st.max > 0 ? st.max : 1;
@@ -1760,7 +2105,7 @@ function updateBodyCard(el, o) {
   let text = '';
   if (state.sim !== 'edit' && Math.abs(st.out) > 0.01 * scale) {
     if (isBig()) text = t(st.out > 0 ? 'bodyGave' : 'bodyTook').replace('{e}', unitTextNote(Math.abs(st.out), u));
-    else text = t(st.out > 0 ? 'bodyGaveWords' : 'bodyTookWords');
+    else if (st.out < 0) text = t('bodyTookWords');
   }
   const note = el.querySelector('.energy-note');
   if (note.textContent !== text) note.textContent = text;
@@ -1842,13 +2187,13 @@ function pinnedAtCentre(o) {
 }
 
 function energyNow() {
-  const g = physics.gravity;
-  let U = 0, K = 0, S = 0;
+  let U = 0, K = 0, S = 0, neg = 0;
   for (const o of objects) {
     if (o.spec.fixed || isLiquid(o) || !o.body || o.body.still) continue;
-    const b = o.body, m = b.mass(), c = b.worldCom(), v = b.linvel(), w = b.angvel();
-    if (!pinnedAtCentre(o)) U -= m * (g.x * c.x + g.y * c.y);
-    K += 0.5 * m * (v.x * v.x + v.y * v.y) + 0.5 * b.principalInertia() * w * w;
+    const e = partsOf(o);
+    U += e.U;
+    K += e.K;
+    neg += e.neg || 0;
   }
   for (const j of joints) {
     if (j.kind !== 'spring') continue;
@@ -1877,14 +2222,18 @@ function updateInstruments() {
     if (z.getAttribute('aria-label') !== t('swZero')) { z.setAttribute('aria-label', t('swZero')); z.title = t('swZero'); }
   }
   if (!physics) return;
+  layoutMeasureCards();
   layoutEnergyCards();
   for (const [target, el] of energyCards) (isSpringTarget(target) ? updateSpringCard : updateBodyCard)(el, target);
   if (!state.energy) return;
   const e = energyNow();
   const es = energyState;
-  const mech = e.U + e.K + e.S;
+  // Η μηχανική ενέργεια για τον λογαριασμό της θερμότητας, με όση δυναμική έχασε μια
+  // πλαστελίνη που ζουλήχτηκε κάτω από τη θέση αναφοράς της.
+  const mech = e.U + e.K + e.S + (e.neg || 0);
   const work = physics.workIn;
-  const sigNow = `${objects.length}:${joints.length}:${physics.gravity.x}:${physics.gravity.y}`;
+  const gb = physics.twin ? physics.twin.gravity : { x: '', y: '' };
+  const sigNow = `${objects.length}:${joints.length}:${physics.gravity.x}:${physics.gravity.y}:${gb.x}:${gb.y}`;
   // Η αρχή της μέτρησης, ώστε η θερμότητα να μείνει ίδια.
   const D = physics.deformEnergy;
   if (state.sim !== 'running' || sigNow !== es.sig) {
@@ -1905,14 +2254,42 @@ function updateInstruments() {
   // Η ενέργεια των ελατηρίων είναι κι αυτή δυναμική, η ελαστική.
   const vals = { U: e.U - es.uLow + e.S, K: e.K, D, Q: motor ? 0 : es.heat };
   const total = vals.U + vals.K + vals.D + vals.Q;
-  // Η ράβδος της παραμόρφωσης φαίνεται όταν κάποιο σώμα μπορεί να παραμορφωθεί.
-  const soft = D > 0 || objects.some((o) => !o.spec.fixed && deforms(o.spec));
   es.max = state.sim === 'edit' ? total : Math.max(es.max, total);
   const scale = es.max > 0 ? es.max : 1;
-  const u = renderBars($('energyCard'), vals, scale, soft, motor);
+  // Οι Απώλειες του συστήματος φαίνονται μόνο όταν αρχίσουν στ' αλήθεια. Η Θερμότητα
+  // όταν η τριβή, ο αέρας, το νερό ή ένα χτύπημα πάρουν ενέργεια, και η Παραμόρφωση όταν
+  // παραμορφωθεί κάποιο σώμα. Ένα μικρό κατώφλι, 0,5% του συνόλου, κρύβει τα ελάχιστα
+  // λάθη του υπολογισμού. Όταν εμφανιστούν μένουν ως την Επιστροφή, για να μην αναβοσβήνουν.
+  if (state.sim !== 'edit') {
+    if (vals.Q > 0.005 * scale) es.showQ = true;
+    if (D > 0.005 * scale) es.showD = true;
+  }
+  // Η διατήρηση της ενέργειας φαίνεται ακριβώς. Ο υπολογισμός της μηχανής ανεβοκατεβάζει
+  // λίγο τη μηχανική ενέργεια, και το σύνολο στις ράβδους πήγαινε από 697 σε 698 J και πίσω.
+  // Στην Ε΄ και ΣΤ΄ το σύνολο είναι πάντα η ενέργεια της αρχής, μαζί με όση έδωσε ή πήρε το
+  // Χέρι, το νερό ή ο άνεμος. Η κινητική είναι το σύνολο μείον τις άλλες ράβδους που
+  // φαίνονται, οπότε τα ελάχιστα λάθη και οι απώλειες κάτω από το 0,5%, που δεν φαίνονται
+  // ακόμη, πηγαίνουν σε αυτήν. Η διαφορά από την πραγματική κινητική είναι το πολύ λίγα
+  // χιλιοστά του συνόλου. Στη Γ΄ και Δ΄ το σύνολο δεν γράφεται, οπότε οι ράβδοι μένουν όπως
+  // μετριούνται, και η κινητική μικραίνει όταν ένα σώμα φρενάρει.
+  if (isBig() && !motor) {
+    const tot = es.E0 + work - es.uLow;
+    const other = (es.showD ? vals.D : 0) + (es.showQ ? vals.Q : 0);
+    if (!es.showD) vals.D = 0;
+    if (!es.showQ) vals.Q = 0;
+    vals.U = Math.min(vals.U, Math.max(0, tot - other));
+    vals.K = Math.max(0, tot - other - vals.U);
+    // Αν οι απώλειες ξεπερνούν λίγο το σύνολο, μικραίνει η θερμότητα, ώστε το σύνολο να
+    // μένει ίδιο. Συμβαίνει με μια πλαστελίνη που ζουλήχτηκε, όπου η δυναμική που έχασε
+    // λογαριάζεται στη θερμότητα, ενώ η δυναμική δεν γράφεται κάτω από το μηδέν.
+    const over = vals.U + vals.K + vals.D + vals.Q - tot;
+    if (over > 0) vals.Q = Math.max(0, vals.Q - over);
+    snapTiny(vals, snapLimits(objects));
+  }
+  const u = renderBars($('energyCard'), vals, scale, es.showD, motor, es.showQ);
   const note = $('energyCard').querySelector('.energy-note');
   // Σε παύση μένει η τελευταία φράση, για να διαβαστεί με την ησυχία μας.
-  const cause = motor || state.sim === 'edit' ? null : state.sim === 'running' ? heatCause(es.heat, scale) : es.cause;
+  const cause = motor || state.sim === 'edit' || !isBig() ? null : state.sim === 'running' ? heatCause(es.heat, scale) : es.cause;
   const text = motor ? t('energyMotor') : cause ? t(`heatFrom_${cause}`) : '';
   if (note.textContent !== text) note.textContent = text;
   const flow = $('energyCard').querySelector('.energy-flow');
@@ -1947,8 +2324,65 @@ function bodyTemp(o) {
   return 20 + Q / (Math.max(o.body.mass(), 1e-12) * c);
 }
 
+// Η ένδειξη κάθε ζυγαριάς. Ακολουθεί το φορτίο με μια μικρή καθυστέρηση, όπως μια
+// αληθινή ζυγαριά που ηρεμεί, ώστε τα ελάχιστα τρεμοπαίγματα της μηχανής να μη φαίνονται.
+let scaleRead = new WeakMap();
+function readScales() {
+  for (const o of objects) {
+    if (!o.spec.scaleDevice || !o.body) continue;
+    const kg = physics.loadOn(o.body) / 9.81;
+    const prev = scaleRead.get(o) ?? kg;
+    scaleRead.set(o, prev + (kg - prev) * Math.min(1, physics.dt / 0.25));
+  }
+}
+
+function scaleText(kg) {
+  // Μια ζυγαριά δείχνει μηδέν για ό,τι είναι λιγότερο από ένα γραμμάριο.
+  if (!(kg > 0.0005)) kg = 0;
+  const d = kg < 10 ? (isBig() ? 2 : 1) : kg < 100 ? 1 : 0;
+  return `${numText(kg, d)} kg`;
+}
+
+function drawScales() {
+  const k = state.ppm;
+  for (const o of objects) {
+    const S = o.spec.scaleDevice;
+    if (!S || !o.body) continue;
+    if (state.sim === 'edit') scaleRead.delete(o);
+    const p = o.body.translation(), a = o.body.rotation();
+    const w = S.w * k, h = S.h * k;
+    if (w < 24 || h < 10) continue;
+    ctx.save();
+    ctx.translate(p.x * k, p.y * k);
+    ctx.rotate(a);
+    ctx.translate(S.c[0] * k, S.c[1] * k);
+    ctx.fillStyle = '#2f3a2f';
+    ctx.strokeStyle = '#fffdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -h / 2, w, h, Math.min(6, h / 4));
+    ctx.fill();
+    ctx.stroke();
+    const text = scaleText(scaleRead.get(o) || 0);
+    let size = Math.min(h * 0.62, 26);
+    ctx.font = `700 ${size}px Comfortaa, system-ui, sans-serif`;
+    const tw = ctx.measureText(text).width;
+    if (tw > w * 0.88) { size *= (w * 0.88) / tw; ctx.font = `700 ${size}px Comfortaa, system-ui, sans-serif`; }
+    ctx.fillStyle = '#c9f0b8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 0, 1);
+    ctx.restore();
+  }
+}
+
+// Το θερμόμετρο ανήκει στον κόσμο της Θερμότητας, που δεν έχει φτιαχτεί ακόμη, οπότε στον
+// κόσμο της Κίνησης δεν φαίνεται. Ο κώδικας μένει, για να χρησιμοποιηθεί εκεί.
+const THERMOMETER = false;
+
 function drawThermometers() {
-  if (!physics || isSmall()) return;
+  // Το θερμόμετρο δείχνει τη θερμότητα από την τριβή, μια απώλεια, οπότε μόνο στην Ε΄ και ΣΤ΄.
+  if (!THERMOMETER || !physics || !isBig()) return;
   const k = state.ppm;
   const big = isBig();
   ctx.save();
@@ -2102,6 +2536,9 @@ function drawVelocities(labels) {
 // Χρόνος
 
 function setSim(mode) {
+  const fromEdit = state.sim === 'edit';
+  // Η Επιστροφή μετά από μια δοκιμή με πρόβλεψη ρωτά αν έγινε όπως την πρόβλεψε το παιδί.
+  if (mode === 'edit' && !fromEdit && reflect.armed && simTime >= 1) showReflect();
   if (mode === 'edit' || state.sim === 'edit') {
     clearTrails();
     if (physics) physics.clearHeat();
@@ -2114,6 +2551,143 @@ function setSim(mode) {
   state.sim = mode;
   updateInstruments();
   updateUi();
+  // Αν με την Έναρξη δεν μπορεί να κινηθεί τίποτα, ένα μήνυμα εξηγεί γιατί, αντί να
+  // περιμένει το παιδί χωρίς να ξέρει τι φταίει. Αν μπορεί, ελέγχεται σε λίγο.
+  if (mode === 'paused' && reflect.armed && simTime >= 1 && !extreme.pausing) showReflect();
+  if (mode === 'running') { extreme.P = null; extreme.peak = 0; }
+  if (mode === 'running' && fromEdit) {
+    hideReflect();
+    reflect.armed = state.predictions.length > 0;
+    const movable = objects.some((o) => !o.spec.fixed && !isLiquid(o));
+    if (objects.length && !movable) toast('startNoMovable');
+    else if (state.predictions.length) toast('predictCompare');
+    stillCheck = movable;
+    // Η πρώτη γραμμή των μετρήσεων είναι η στιγμή της Έναρξης, πριν από το πρώτο βήμα.
+    recordMeasures();
+  }
+  if (mode === 'edit') stillCheck = false;
+}
+
+// Ένα δευτερόλεπτο μετά την Έναρξη: αν κανένα σώμα δεν κουνήθηκε, ένα μήνυμα λέει
+// γιατί, χωρίς βαρύτητα ή επειδή όλα ισορροπούν, και τι μπορεί να δοκιμάσει το παιδί.
+let stillCheck = false;
+function checkStill() {
+  stillCheck = false;
+  const tol = Math.max(0.003, 3 / state.ppm);
+  const moved = objects.some((o) => {
+    if (o.spec.fixed || isLiquid(o) || !o.body) return false;
+    const p = o.body.translation();
+    return Math.hypot(p.x - o.home.x, p.y - o.home.y) > tol || Math.abs(o.body.rotation() - (o.home.a || 0)) > 0.02;
+  });
+  if (moved) return;
+  const gA = physics.gravity, tw = physics.twin;
+  const noPush = Math.hypot(gA.x, gA.y) < 1e-6 && !physics.wind.x && (!tw || (Math.hypot(tw.gravity.x, tw.gravity.y) < 1e-6 && !tw.wind.x));
+  toast(noPush ? 'startNoGravity' : 'startStill');
+}
+
+// Σταμάτημα στα άκρα. Η κίνηση σταματά μόνη της στο ψηλότερο σημείο, όπου η δυναμική
+// ενέργεια είναι η μεγαλύτερη, και στο χαμηλότερο, όπου είναι η μεγαλύτερη η κινητική.
+// Με 60 εικόνες το δευτερόλεπτο η οθόνη σχεδόν ποτέ δεν πέφτει ακριβώς πάνω σε αυτές τις
+// στιγμές, οπότε η δυναμική ή η κινητική δεν φαινόταν ποτέ μηδέν. Εδώ το τελευταίο βήμα
+// μικραίνει όσο χρειάζεται για να τελειώσει ακριβώς εκεί.
+//
+// Το ψηλότερο και το χαμηλότερο σημείο μιας κίνησης είναι εκεί όπου η ισχύς της βαρύτητας,
+// το άθροισμα του m·g·v όλων των σωμάτων, αλλάζει πρόσημο. Από τα δύο τελευταία βήματα
+// βγαίνει πότε θα μηδενιστεί. Στην ελεύθερη πτώση αλλάζει γραμμικά, οπότε η στιγμή βγαίνει
+// ακριβώς. Ένα σώμα που πέφτει στο δάπεδο έχει το χαμηλότερο σημείο τη στιγμή που το
+// αγγίζει, και αυτή βγαίνει από την απόσταση του χαμηλότερου σημείου του από το δάπεδο, με
+// τον τρόπο που προχωρά η μηχανή, πρώτα η ταχύτητα και μετά η θέση. Ένα σώμα που ηρεμεί
+// δεν σταματά τίποτα, γιατί μετρά μόνο μια κίνηση με κατακόρυφη ταχύτητα πάνω από 5 cm/s.
+const extreme = { P: null, peak: 0, skip: 0, pausing: false };
+function gravityPower() {
+  let P = 0, scale = 0;
+  for (const o of objects) {
+    if (o.spec.fixed || isLiquid(o) || !o.body || o.body.still || pinnedAtCentre(o)) continue;
+    const b = o.body, g = physics.gOf(b), v = b.linvel(), m = b.mass();
+    P += m * (g.x * v.x + g.y * v.y);
+    scale += m * Math.hypot(g.x, g.y);
+  }
+  return { P, scale };
+}
+
+// Πόσο πάνω από το δάπεδο είναι το χαμηλότερο σημείο ενός σώματος.
+function clearanceOf(o) {
+  const b = o.body;
+  if (o.spec.kind === 'circle') return -b.worldCom().y - o.spec.r;
+  let low = -Infinity;
+  for (const part of worldPieces(o.spec, b.translation(), b.rotation())) for (const p of part) low = Math.max(low, p[1]);
+  return -low;
+}
+
+function extremeStep() {
+  if (physics.grab) { extreme.P = null; extreme.peak = 0; return false; }
+  const dt = physics.dt;
+  const { P, scale } = gravityPower();
+  const prev = extreme.P;
+  extreme.P = P;
+  if (!(scale > 0)) return false;
+  extreme.peak = Math.max(extreme.peak, Math.abs(P));
+  if (extreme.skip > 0) { extreme.skip--; return false; }
+  const moving = extreme.peak > scale * 0.05;
+  let tStop = Infinity, kind = null;
+  // Ένα σώμα που θα αγγίξει το δάπεδο μέσα στο επόμενο βήμα.
+  for (const o of objects) {
+    if (o.spec.fixed || isLiquid(o) || !o.body || o.body.still || pinnedAtCentre(o) || !upright(o)) continue;
+    const b = o.body, gm = physics.gOf(b).y, vg = b.linvel().y;
+    if (vg < 0.05 || gm <= 0) continue;
+    const c = clearanceOf(o);
+    if (c <= 0.001 || (vg + gm * dt) * dt < c) continue;
+    const t = (-vg + Math.sqrt(vg * vg + 4 * gm * c)) / (2 * gm);
+    if (t < tStop) { tStop = t; kind = 'low'; }
+  }
+  if (moving && prev !== null && P !== 0) {
+    const slope = (P - prev) / dt;
+    if (prev !== 0 && Math.sign(prev) !== Math.sign(P)) {
+      // Το πρόσημο άλλαξε ήδη, για παράδειγμα σε μια αναπήδηση πάνω σε ένα ακίνητο σώμα.
+      // Η κίνηση σταματά εδώ, ένα βήμα μετά.
+      return pauseAtExtreme(prev < 0 ? 'high' : 'low');
+    }
+    if (slope !== 0 && Math.sign(P + slope * dt) !== Math.sign(P)) {
+      const t = -P / slope;
+      if (t > 0 && t <= dt && t < tStop) { tStop = t; kind = P < 0 ? 'high' : 'low'; }
+    }
+  }
+  if (!kind) return false;
+  physics.dt = Math.max(tStop, 1e-5);
+  physics.world.timestep = physics.dt;
+  try {
+    physics.step(objects);
+    afterStep();
+  } finally {
+    physics.dt = dt;
+    physics.world.timestep = dt;
+  }
+  return pauseAtExtreme(kind);
+}
+
+function pauseAtExtreme(kind) {
+  extreme.P = null;
+  extreme.peak = 0;
+  extreme.skip = 2;
+  extreme.pausing = true;
+  setSim('paused');
+  extreme.pausing = false;
+  // Αν η κινητική στο ψηλότερο ή η δυναμική στο χαμηλότερο σημείο δεν είναι μηδέν, το
+  // μήνυμα λέει γιατί. Ένα ακανόνιστο σώμα πετάγεται στο χτύπημα λίγο στο πλάι και γυρίζει,
+  // οπότε στο ψηλότερο σημείο κρατά κινητική, και μπορεί να ακουμπήσει το δάπεδο με μια
+  // στενή πλευρά, οπότε στο χαμηλότερο κρατά δυναμική. Ένα βαρίδι σε σχοινί δεν φτάνει ποτέ
+  // στο δάπεδο. Όλα αυτά είναι σωστά, αλλά ένα παιδί περιμένει να δει μηδέν.
+  const e = energyNow(), tot = e.U + e.K + e.S;
+  if (kind === 'high') toast(tot > 0 && e.K > 0.01 * tot ? 'extremeHighMoving' : 'extremeHigh');
+  else toast(tot > 0 && e.U + e.S > 0.01 * tot ? 'extremeLowRaised' : 'extremeLow');
+  return true;
+}
+
+function setExtremes(on) {
+  state.extremes = on;
+  $('extremeBtn').setAttribute('aria-pressed', String(on));
+  extreme.P = null;
+  extreme.peak = 0;
 }
 
 function togglePlay() {
@@ -2151,9 +2725,15 @@ const groundMaterial = () => GROUNDS.find((g) => g.id === state.groundId) || GRO
 
 function setGround(id) {
   state.groundId = id;
-  if (physics) physics.setGround(groundMaterial());
-  if (state.W) state.ground = makeGround();
+  applyWorldSettings();
   updateGroundUi();
+}
+
+// Οι εικόνες του δαπέδου. Με Δίδυμο κόσμο ο Β έχει τη δική του, από τη μεριά του.
+function refreshGrounds() {
+  if (!state.W) return;
+  state.ground = makeGround(recGround(recA()));
+  state.groundB = state.twin ? makeGround(recGround(recB())) : null;
 }
 
 function rollingWord(r) {
@@ -2192,7 +2772,7 @@ function buildGroundChoices() {
     label.dataset.i18n = g.id;
     label.textContent = t(g.id);
     b.append(dot, label);
-    b.addEventListener('click', () => setGround(g.id));
+    b.addEventListener('click', () => { setGround(g.id); commitWorld(); });
     box.append(b);
   }
   const custom = GROUNDS.find((g) => g.custom);
@@ -2353,6 +2933,17 @@ function commitPending() {
   record({ type: 'edit', obj, before, after: specProps(obj.spec) });
 }
 
+// Η καρτέλα του πίνακα του σώματος. Μένει η ίδια από σώμα σε σώμα, ώστε όποιος
+// παρατηρεί να συνεχίζει να βλέπει τα όργανα. Ένα υγρό έχει μόνο Ιδιότητες.
+let objTab = 'props';
+function setObjTab(tab) {
+  if (tab !== 'watch') tab = 'props';
+  objTab = tab;
+  const shown = panelObj && isLiquid(panelObj) ? 'props' : tab;
+  $('objPanel').dataset.tab = shown;
+  document.querySelectorAll('[data-obj-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.objTab === shown)));
+}
+
 function openObjPanel(o) {
   if (jointPanel) closeJointPanel();
   panelObj = o;
@@ -2362,6 +2953,7 @@ function openObjPanel(o) {
   closeEditor();
   buildObjMaterials();
   renderObjPanel();
+  setObjTab(objTab);
   $('objPanel').hidden = false;
 }
 
@@ -2423,9 +3015,11 @@ function renderObjPanel() {
     $('objWeight').textContent = '';
   } else {
     const m = o.body.mass();
-    const g = Math.hypot(physics.gravity.x, physics.gravity.y);
+    const gv = physics.gOf(o.body);
+    const g = Math.hypot(gv.x, gv.y);
+    const gid = recGravity(state.twin && inWorldB(o) ? recB() : recA()).id;
     $('objMassOut').textContent = isBig() ? massText(m) : massWord(m);
-    $('objWeight').textContent = `${t('weight')} ${forceText(m * g)} ${t('where_' + state.gravityId)}`;
+    $('objWeight').textContent = `${t('weight')} ${forceText(m * g)} ${t('where_' + gid)}`;
     if (!$('objMass').matches(':active')) $('objMass').value = logToValue(Math.min(Math.max(m, MASS_MIN), MASS_MAX), MASS_MIN, MASS_MAX);
   }
   $('objMass').disabled = fixed;
@@ -2437,7 +3031,7 @@ function renderObjPanel() {
   fb.disabled = fixed;
   $('objForcesSection').classList.toggle('muted', fixed);
   const vb = $('objValues');
-  vb.setAttribute('aria-pressed', String(s.forceValues !== false));
+  vb.setAttribute('aria-pressed', String(s.forceValues === true));
   vb.hidden = fixed || !s.showForces;
   const nb = $('objNet');
   nb.setAttribute('aria-pressed', String(!fixed && !!s.showNet));
@@ -2452,6 +3046,7 @@ function renderObjPanel() {
   $('objMotionHelp').textContent = t(isSmall() ? 'pathHelp' : isBig() ? 'motionHelp' : 'motionHelpMiddle');
   $('objMotionSection').classList.toggle('muted', fixed);
   $('objTempSection').classList.toggle('muted', fixed);
+  $('objTempSection').hidden = !THERMOMETER;
   $('objEnergySection').classList.toggle('muted', fixed);
   $('objEnergy').setAttribute('aria-pressed', String(!fixed && !!s.showEnergy));
   $('objEnergy').disabled = fixed;
@@ -2474,7 +3069,7 @@ function renderObjPanel() {
   $('objTempHelp').textContent = t(isBig() ? 'tempHelpBig' : 'tempHelp');
   $('objTemp').setAttribute('aria-pressed', String(!fixed && !!s.showTemp));
   $('objTemp').disabled = fixed;
-  for (const [id, key] of [['objTrail', 'showTrail'], ['objVelocity', 'showVelocity']]) {
+  for (const [id, key] of [['objTrail', 'showTrail'], ['objVelocity', 'showVelocity'], ['objMeasure', 'showMeasure']]) {
     const b = $(id);
     b.setAttribute('aria-pressed', String(!fixed && !!s[key]));
     b.disabled = fixed;
@@ -2496,6 +3091,15 @@ function renderObjPanel() {
     if (!sl.matches(':active')) sl.value = logToValue(Math.min(Math.max(sheet, SHEET_MIN), full), SHEET_MIN, full);
   }
   if (!$('objThick').matches(':active')) $('objThick').value = logToValue(s.thickness, THICK_MIN, THICK_MAX);
+  // Η πυκνότητα που φαίνεται είναι η μάζα διά τον όγκο, ώστε να συμφωνεί με τη μάζα και
+  // όταν η μάζα είναι κλειδωμένη.
+  const V = bodyVolume(s);
+  const rho = fixed || !(V > 0) ? s.mat.density : o.body.mass() / V;
+  $('objDensityOut').textContent = `${numText(rho, rho < 10 ? 1 : 0)} kg/m³`;
+  // Η σχέση πυκνότητας, μάζας και όγκου με λόγια, για να ελέγχεται με μια διαίρεση.
+  $('objDensityCalc').textContent = fixed || !(V > 0) ? ''
+    : t('densityCalc', { m: massText(o.body.mass()), v: volText(V), r: sig(rho / 1000) });
+  if (!$('objDensity').matches(':active')) $('objDensity').value = logToValue(Math.min(Math.max(rho, DENSITY_MIN), DENSITY_MAX), DENSITY_MIN, DENSITY_MAX);
 }
 
 function wireObjPanel() {
@@ -2513,6 +3117,16 @@ function wireObjPanel() {
     editObject(panelObj, (s) => { s.thickness = Number(v.toPrecision(2)); }, true);
   });
   th.addEventListener('change', commitPending);
+  // Η πυκνότητα αλλάζει μόνο αυτό το σώμα. Η μάζα ξεκλειδώνει, ώστε να ακολουθεί, γιατί με
+  // ίδιο σχήμα και πάχος διπλάσια πυκνότητα σημαίνει διπλάσια μάζα. Αν διαλεχτεί ξανά ένα
+  // υλικό, η πυκνότητα γίνεται πάλι του υλικού.
+  const dn = $('objDensity');
+  dn.addEventListener('input', () => {
+    if (!panelObj || panelObj.spec.fixed) return;
+    const rho = valueToLog(+dn.value, DENSITY_MIN, DENSITY_MAX);
+    editObject(panelObj, (s) => { s.mat = { ...s.mat, density: Number(rho.toPrecision(rho < 1000 ? 2 : 3)) }; s.massLock = null; }, true);
+  });
+  dn.addEventListener('change', commitPending);
   // Το πραγματικό πάχος μιας γραμμής, από ένα εκατοστό του χιλιοστού έως όσο η κηρομπογιά.
   const sh = $('objSheet');
   sh.addEventListener('input', () => {
@@ -2546,7 +3160,7 @@ function wireObjPanel() {
   $('objValues').addEventListener('click', () => {
     const o = panelObj;
     if (!o || o.spec.fixed) return;
-    o.spec.forceValues = o.spec.forceValues === false;
+    o.spec.forceValues = o.spec.forceValues !== true;
     renderObjPanel();
   });
   $('objNet').addEventListener('click', () => {
@@ -2581,7 +3195,7 @@ function wireObjPanel() {
     o.spec.deform = !deforms(o.spec);
     renderObjPanel();
   });
-  for (const [id, key] of [['objTrail', 'showTrail'], ['objVelocity', 'showVelocity'], ['objTemp', 'showTemp']]) {
+  for (const [id, key] of [['objTrail', 'showTrail'], ['objVelocity', 'showVelocity'], ['objTemp', 'showTemp'], ['objMeasure', 'showMeasure']]) {
     $(id).addEventListener('click', () => {
       const o = panelObj;
       if (!o || o.spec.fixed) return;
@@ -2593,6 +3207,7 @@ function wireObjPanel() {
   $('objCopy').addEventListener('click', () => {
     const o = panelObj;
     const spec = { ...o.spec, mat: { ...o.spec.mat }, id: nextId++ };
+    delete spec.twinOf;
     const p = poseOf(o);
     const pose = { x: p.x + o.spec.radius * 1.2, y: Math.min(p.y - o.spec.radius * 0.3, 0), a: p.a };
     const copy = addObject(spec, pose);
@@ -2708,7 +3323,7 @@ function renderJointPanel() {
   $('jointEnergySec').hidden = kind !== 'spring';
   if (kind === 'spring') {
     $('jointEnergy').setAttribute('aria-pressed', String(!!j.showEnergy));
-    $('jointEnergyHelp').textContent = t('springEnergyHelp');
+    $('jointEnergyHelp').textContent = t(isBig() ? 'springEnergyHelp' : 'springEnergyHelpMiddle');
   }
   $('jointDampSec').hidden = kind !== 'spring';
   $('jointMotorSec').hidden = kind !== 'pin' || !(j.a && !j.a.spec.fixed);
@@ -2808,13 +3423,138 @@ const gravityPreset = () => GRAVITIES.find((g) => g.id === state.gravityId) || G
 const airPreset = () => AIRS.find((a) => a.id === state.airId) || AIRS[2];
 const numberText = (x, d) => x.toLocaleString(lang() === 'el' ? 'el-GR' : 'en-GB', { maximumFractionDigits: d });
 
+// Με Δίδυμο κόσμο ο Β έχει τις δικές του ρυθμίσεις, βαρύτητα, αέρα, άνεμο και δάπεδο.
+// Ο χρόνος είναι κοινός. Τα ρυθμιστικά δείχνουν πάντα τον κόσμο που διάλεξε ο χρήστης
+// στις Ρυθμίσεις, το state.worldEdit. Οι τιμές του κόσμου που δεν φαίνεται κρατιούνται
+// σε μια εγγραφή, στο state.twin.world για τον Β ή στο state.twin.worldA για τον Α.
+function worldRec() {
+  const g = GRAVITIES.find((x) => x.custom), gr = GROUNDS.find((x) => x.custom);
+  return {
+    gravityId: state.gravityId, gravityCustom: { g: g.g, angle: g.angle || 0 },
+    airId: state.airId, wind: state.wind, losses: state.losses,
+    groundId: state.groundId, groundCustom: { friction: gr.friction, rolling: gr.rolling },
+  };
+}
+
+function setWorldRec(r) {
+  const g = GRAVITIES.find((x) => x.custom), gr = GROUNDS.find((x) => x.custom);
+  state.gravityId = r.gravityId;
+  g.g = r.gravityCustom.g;
+  g.angle = r.gravityCustom.angle || 0;
+  state.airId = r.airId;
+  state.wind = r.wind;
+  state.losses = r.losses !== false;
+  state.groundId = r.groundId;
+  gr.friction = r.groundCustom.friction;
+  gr.rolling = r.groundCustom.rolling;
+}
+
+const recA = () => (state.twin && state.worldEdit === 'B' ? state.twin.worldA : worldRec());
+const recB = () => (!state.twin ? null : state.worldEdit === 'B' ? worldRec() : state.twin.world);
+
+function recGravity(r) {
+  const p = GRAVITIES.find((x) => x.id === r.gravityId) || GRAVITIES[0];
+  return p.custom ? { id: p.id, g: r.gravityCustom.g, angle: r.gravityCustom.angle || 0 } : { id: p.id, g: p.g, angle: p.angle || 0 };
+}
+const recAir = (r) => (AIRS.find((a) => a.id === r.airId) || AIRS[2]).density;
+// Ο διακόπτης των απωλειών υπάρχει μόνο στην Ε΄ και ΣΤ΄. Στις μικρότερες τάξεις ο κόσμος
+// είναι πάντα ο πραγματικός, και η επιλογή μένει φυλαγμένη για όταν ξαναγυρίσει η τάξη.
+const recLossless = (r) => isBig() && r.losses === false;
+function recGround(r) {
+  const p = GROUNDS.find((g) => g.id === r.groundId) || GROUNDS[0];
+  return p.custom ? { ...p, friction: r.groundCustom.friction, rolling: r.groundCustom.rolling } : p;
+}
+
+// Μια εγγραφή από αρχείο ή σύνδεσμο, με έλεγχο κάθε τιμής.
+function checkRec(r) {
+  if (!r || typeof r !== 'object') return null;
+  const gc = r.gravityCustom || {}, grc = r.groundCustom || {};
+  return {
+    gravityId: GRAVITIES.some((x) => x.id === r.gravityId) ? r.gravityId : 'gEarth',
+    gravityCustom: { g: isNum(gc.g) ? Math.min(Math.max(gc.g, 0), GRAVITY_MAX) : 9.81, angle: isNum(gc.angle) ? gc.angle : 0 },
+    airId: AIRS.some((x) => x.id === r.airId) ? r.airId : 'airNormal',
+    wind: isNum(r.wind) ? Math.min(Math.max(r.wind, -WIND_MAX), WIND_MAX) : 0,
+    losses: r.losses !== false,
+    groundId: GROUNDS.some((x) => x.id === r.groundId) ? r.groundId : 'groundWood',
+    groundCustom: {
+      friction: isNum(grc.friction) ? Math.min(Math.max(grc.friction, 0), FRICTION_MAX) : 0.5,
+      rolling: isNum(grc.rolling) ? Math.min(Math.max(grc.rolling, ROLLING_MIN), ROLLING_MAX) : 0.01,
+    },
+  };
+}
+
 function applyWorldSettings() {
+  refreshGrounds();
   if (!physics) return;
-  const g = gravityPreset();
-  physics.setGravity(g.g, g.angle || 0);
-  physics.setAir(airPreset().density);
-  physics.setWind(state.wind);
+  const a = recA(), ga = recGravity(a);
+  physics.setGravity(ga.g, ga.angle);
+  physics.setAir(recAir(a));
+  physics.setWind(a.wind);
+  physics.setLossless(recLossless(a));
+  physics.setGround(recGround(a));
   physics.setTimeScale(state.timeScale);
+  const b = recB();
+  if (b) {
+    const gb = recGravity(b);
+    physics.setTwin({ x: state.twin.x, g: gb.g, angle: gb.angle, air: recAir(b), wind: b.wind, ground: recGround(b), lossless: recLossless(b) });
+  } else {
+    physics.setTwin(null);
+  }
+}
+
+// Αναίρεση των ρυθμίσεων του κόσμου. Μια εικόνα των ρυθμίσεων και των δύο κόσμων, του
+// χρόνου και των τοίχων κρατιέται μετά από κάθε αλλαγή. Όταν ένα κουμπί πατηθεί ή ένα
+// ρυθμιστικό αφεθεί, η διαφορά από την προηγούμενη εικόνα γίνεται μία αναίρεση.
+let worldMark = null;
+const cloneRec = (r) => (r ? { ...r, gravityCustom: { ...r.gravityCustom }, groundCustom: { ...r.groundCustom } } : null);
+function worldSnap() {
+  return { A: cloneRec(recA()), B: cloneRec(recB()), timeScale: state.timeScale, walls: state.walls ? { ...state.walls } : null };
+}
+
+function commitWorld() {
+  const now = worldSnap();
+  if (worldMark && JSON.stringify(now) !== JSON.stringify(worldMark)) record({ type: 'world', before: worldMark, after: now });
+  worldMark = now;
+}
+
+function applyWorldSnap(s) {
+  if (state.twin && s.B) {
+    if (state.worldEdit === 'B') { state.twin.worldA = cloneRec(s.A); setWorldRec(cloneRec(s.B)); }
+    else { setWorldRec(cloneRec(s.A)); state.twin.world = cloneRec(s.B); }
+  } else {
+    if (state.worldEdit === 'B') editWorld('A');
+    setWorldRec(cloneRec(s.A));
+  }
+  state.timeScale = s.timeScale;
+  if (JSON.stringify(state.walls) !== JSON.stringify(s.walls)) {
+    state.walls = s.walls ? { ...s.walls } : null;
+    physics.setBounds(state.walls);
+  }
+  applyWorldSettings();
+  syncWorldSliders();
+  updateWorldUi();
+  updateGroundUi();
+  worldMark = worldSnap();
+}
+
+// Σε ποιον κόσμο αλλάζουν οι ρυθμίσεις του κόσμου, στον Α ή στον Β.
+function editWorld(w) {
+  if (!state.twin) w = 'A';
+  if (w !== state.worldEdit) {
+    if (w === 'B') {
+      state.twin.worldA = worldRec();
+      setWorldRec(state.twin.world);
+    } else if (state.twin) {
+      state.twin.world = worldRec();
+      setWorldRec(state.twin.worldA);
+      delete state.twin.worldA;
+    }
+    state.worldEdit = w;
+    applyWorldSettings();
+    syncWorldSliders();
+  }
+  updateWorldUi();
+  updateGroundUi();
 }
 
 // Η κατεύθυνση της βαρύτητας με λέξεις. Οι 0 μοίρες είναι προς τα κάτω.
@@ -2833,10 +3573,23 @@ function timeWord(v) {
 }
 
 function updateWorldUi() {
+  // Η επιλογή κόσμου φαίνεται μόνο με Δίδυμο κόσμο. Οι τοίχοι τότε κρύβονται.
+  const twin = !!state.twin && twinActive();
+  if (!twin && state.worldEdit === 'B') { editWorld('A'); return; }
+  $('worldPickWrap').hidden = !twin;
+  $('wallsWrap').hidden = twin;
+  document.querySelectorAll('[data-world-edit]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.worldEdit === state.worldEdit)));
+  $('settings').classList.toggle('editing-b', twin && state.worldEdit === 'B');
   const g = gravityPreset();
   document.querySelectorAll('[data-time]').forEach((b) => b.setAttribute('aria-checked', String(Math.abs(+b.dataset.time - state.timeScale) < 1e-6)));
   document.querySelectorAll('[data-gravity]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.gravity === state.gravityId)));
   document.querySelectorAll('[data-air]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.air === state.airId)));
+  // Χωρίς απώλειες ο αέρας, ο άνεμος και το δάπεδο μένουν ρυθμίσιμα αλλά φαίνονται αχνά,
+  // και μια σημείωση λέει γιατί δεν επιδρούν.
+  $('lossesBtn').setAttribute('aria-checked', String(state.losses));
+  const ideal = isBig() && !state.losses;
+  $('settings').classList.toggle('lossless', ideal);
+  $('lossesNote').hidden = !ideal;
   $('gravityCustom').hidden = !g.custom;
   const angle = g.angle || 0;
   $('gravityOut').textContent = !isBig() ? t(g.id)
@@ -2883,8 +3636,11 @@ function buildTimeTicks() {
 
 function buildWorldControls() {
   const changed = () => { applyWorldSettings(); updateWorldUi(); };
-  buildChoiceChips('gravityChoices', GRAVITIES, 'gravity', (id) => { state.gravityId = id; changed(); });
-  buildChoiceChips('airChoices', AIRS, 'air', (id) => { state.airId = id; changed(); });
+  buildChoiceChips('gravityChoices', GRAVITIES, 'gravity', (id) => { state.gravityId = id; changed(); commitWorld(); });
+  buildChoiceChips('airChoices', AIRS, 'air', (id) => { state.airId = id; changed(); commitWorld(); });
+  for (const id of ['gravityStrength', 'gravityAngle', 'windSpeed', 'timeSpeed', 'groundFriction', 'groundRolling']) {
+    $(id).addEventListener('change', () => commitWorld());
+  }
 
   const custom = GRAVITIES.find((g) => g.custom);
   const gs = $('gravityStrength'), ga = $('gravityAngle');
@@ -2926,6 +3682,7 @@ function buildWorldControls() {
     state.timeScale = +b.dataset.time;
     ts.value = logToValue(state.timeScale, TIME_MIN, TIME_MAX);
     changed();
+    commitWorld();
   }));
 }
 
@@ -2955,7 +3712,7 @@ function syncPanSliders() {
   const x = $('panX'), y = $('panY');
   const span = r.maxX - r.minX;
   if (!x.matches(':active')) x.value = span < 1e-3 ? 500 : Math.round(((state.camX - r.minX) / span) * 1000);
-  if (!y.matches(':active')) y.value = Math.round((state.viewY / r.maxUp) * 1000);
+  if (!y.matches(':active')) y.value = Math.round(((state.viewY - r.minUp) / (r.maxUp - r.minUp)) * 1000);
 }
 
 // Η κάμερα
@@ -2977,7 +3734,9 @@ function contentBounds() {
   return { x0, x1, top };
 }
 
-// Η κάμερα μπορεί να πάει μέχρι εκεί που υπάρχει κάτι να δει, και λίγο παραπέρα.
+// Η κάμερα μπορεί να πάει μέχρι εκεί που υπάρχει κάτι να δει, και λίγο παραπέρα. Κατεβαίνει
+// και ως μισή οθόνη κάτω από το δάπεδο, για να φαίνεται το δάπεδο από κάτω, που αλλιώς το
+// σκεπάζει η παλέτα.
 function cameraRange() {
   const b = contentBounds();
   const half = state.viewW / 2;
@@ -2985,6 +3744,7 @@ function cameraRange() {
   return {
     minX: Math.min(b.x0 + half * 0.5, ROOM_W / 2),
     maxX: Math.max(b.x1 - half * 0.5, ROOM_W / 2),
+    minUp: -vh * 0.5,
     maxUp: Math.max(-b.top - vh * 0.5, vh * 0.5),
   };
 }
@@ -2992,7 +3752,7 @@ function cameraRange() {
 function clampCamera() {
   const r = cameraRange();
   state.camX = Math.min(Math.max(state.camX, r.minX), r.maxX);
-  state.viewY = Math.min(Math.max(state.viewY, 0), r.maxUp);
+  state.viewY = Math.min(Math.max(state.viewY, r.minUp), r.maxUp);
 }
 
 // Αλλάζει την κλίμακα κρατώντας στη θέση του το σημείο του κόσμου που βρίσκεται
@@ -3049,12 +3809,26 @@ function goToMark(sx, sy) {
   return true;
 }
 
-function startHand(p) {
-  // Μια σύνδεση κάτω από το Χέρι ανοίγει τον πίνακά της. Ένα σχοινί ή ελατήριο που
-  // περνά πάνω από σώμα δεν κρύβει το σώμα, ενώ μια πινέζα πιάνεται πάντα.
+// Το Βελάκι ανοίγει τις ρυθμίσεις. Ένα πάτημα πάνω σε σώμα ανοίγει τον πίνακά του και
+// πάνω σε σύνδεση τον πίνακα της σύνδεσης. Ένα σχοινί ή ελατήριο που περνά πάνω από σώμα
+// δεν κρύβει το σώμα, ενώ μια πινέζα πιάνεται πάντα. Το Βελάκι δεν μετακινεί τίποτα, και
+// το Χέρι μόνο μετακινεί, γυρίζει και παρεμβαίνει στην κίνηση.
+function startSelect(p) {
   const o = hitTest(p);
   const jt = hitJoint(p);
   if (jt && (jt.kind === 'pin' || !o || isLiquid(o))) return { kind: 'jointTap', joint: jt };
+  if (!o) {
+    state.selected = null;
+    if (panelObj) closeObjPanel();
+    else if (jointPanel) closeJointPanel();
+    else toast('selectHint');
+    return null;
+  }
+  return { kind: 'selectTap', obj: o };
+}
+
+function startHand(p) {
+  const o = hitTest(p);
   if (!o) {
     state.selected = null;
     if (panelObj) closeObjPanel();
@@ -3185,11 +3959,16 @@ canvas.addEventListener('pointerdown', (e) => {
     state.drag = startRotate(e) || startHand(p);
     if (state.drag) canvas.classList.add('grabbing');
     else state.pointerId = null;
+  } else if (state.tool === 'select') {
+    state.drag = startSelect(p);
+    if (!state.drag) state.pointerId = null;
   } else if (state.tool === 'eraser') {
     state.drag = { kind: 'eraser', erased: [] };
     eraseAt(p);
   } else if (state.tool === 'crayon') {
     state.drag = { kind: 'crayon', pts: [p] };
+  } else if (state.tool === 'predict') {
+    state.drag = { kind: 'predict', pts: [p] };
   } else {
     state.drag = { kind: state.tool, start: p, end: p };
   }
@@ -3227,7 +4006,7 @@ canvas.addEventListener('pointermove', (e) => {
     } else if (d.kind === 'grab') {
       if (physics.grab) { physics.grab.target = pointToMeters(p); physics.grab.dead = 12 / state.ppm; }
       if (dist(p, d.start) > 6) d.moved = true;
-    } else if (d.kind === 'crayon') {
+    } else if (d.kind === 'crayon' || d.kind === 'predict') {
       if (dist(d.pts[d.pts.length - 1], p) > 2) d.pts.push(p);
     } else if (d.kind === 'eraser') {
       eraseAt(p);
@@ -3253,9 +4032,12 @@ function finishDrag(cancelled) {
     if (!cancelled) openJointPanel(d.joint);
     return;
   }
+  if (d.kind === 'selectTap') {
+    if (!cancelled) openObjPanel(d.obj);
+    return;
+  }
   if (d.kind === 'grab') {
     physics.grab = null;
-    if (!d.moved && !cancelled) openObjPanel(d.obj);
     return;
   }
   if (d.kind === 'move' || d.kind === 'rotate') {
@@ -3265,11 +4047,8 @@ function finishDrag(cancelled) {
       return;
     }
     const to = poseOf(d.obj);
-    if (Math.hypot(to.x - d.from.x, to.y - d.from.y) < 1e-4 && Math.abs(to.a - d.from.a) < 1e-4) {
-      // Ένα πάτημα χωρίς σύρσιμο ανοίγει τον πίνακα του σώματος.
-      if (d.kind === 'move') openObjPanel(d.obj);
-      return;
-    }
+    // Ένα πάτημα χωρίς σύρσιμο δεν αλλάζει τίποτα. Τον πίνακα τον ανοίγει το Βελάκι.
+    if (Math.hypot(to.x - d.from.x, to.y - d.from.y) < 1e-4 && Math.abs(to.a - d.from.a) < 1e-4) return;
     const homeToo = state.sim === 'edit';
     if (homeToo) d.obj.home = { ...to };
     syncWorldPins(d.obj);
@@ -3287,7 +4066,8 @@ function finishDrag(cancelled) {
     else createLink(state.join, d.start, d.end, d.path ? [...d.path, d.end] : null);
     return;
   }
-  if (d.kind === 'crayon') finishCrayon(d.pts);
+  if (d.kind === 'predict') finishPrediction(d.pts);
+  else if (d.kind === 'crayon') finishCrayon(d.pts);
   else if (d.kind === 'line') {
     const s = snapLine(d.start, d.end);
     if (dist(d.start, s.end) >= 10) finishLine([d.start, s.end]);
@@ -3336,6 +4116,545 @@ function movePinch() {
   state.viewY = (p.my - state.floorPx) / state.ppm - s.wy;
   clampCamera();
   scaleChanged();
+}
+
+// Πρόβλεψη
+//
+// Πριν από την Έναρξη το παιδί ζωγραφίζει τι πιστεύει ότι θα γίνει, για παράδειγμα
+// τη διαδρομή μιας μπάλας, ή πατά εκεί που νομίζει ότι θα σταματήσει κάτι. Η πρόβλεψη
+// δεν είναι σώμα. Είναι μια διακεκομμένη γραμμή στο φύλλο, που μένει και μετά την
+// Επιστροφή, ώστε να ξαναδοκιμαστεί. Όσο υπάρχει πρόβλεψη, κάθε σώμα που κινείται
+// αφήνει ίχνος, και η σύγκριση φαίνεται με μια ματιά. Η Γόμα σβήνει και τις προβλέψεις.
+// Η ιδέα είναι η πρόβλεψη, παρατήρηση και εξήγηση, με το ίδιο μέσο που φτιάχνει τον
+// κόσμο, τη ζωγραφιά.
+
+const PREDICT_COLOR = '#7b3fb0';
+
+function finishPrediction(raw) {
+  const k = state.ppm;
+  let stroke;
+  if (raw.length < 2 || pathLength(raw) < 8) {
+    stroke = { pts: [[raw[0][0] / k, raw[0][1] / k]], dot: true };
+  } else {
+    const pts = simplify(smooth(resample(raw, 3, false), false, 2), 1.5, 160);
+    stroke = { pts: pts.map(([x, y]) => [x / k, y / k]) };
+  }
+  state.predictions.push(stroke);
+  record({ type: 'predict', stroke });
+}
+
+function hitPrediction(px) {
+  const k = state.ppm;
+  for (let i = state.predictions.length - 1; i >= 0; i--) {
+    const s = state.predictions[i];
+    const pts = s.pts.map(([x, y]) => [x * k, y * k]);
+    if (s.dot ? Math.hypot(px[0] - pts[0][0], px[1] - pts[0][1]) < 16 : distToPolyline(px, pts, false) < 10) return s;
+  }
+  return null;
+}
+
+function removePrediction(s) {
+  const pindex = state.predictions.indexOf(s);
+  if (pindex < 0) return null;
+  state.predictions.splice(pindex, 1);
+  return { prediction: s, pindex };
+}
+
+function trailMoved(tr) {
+  const a = tr.pts[0];
+  const far = 6 / state.ppm;
+  return tr.pts.some((p) => Math.hypot(p.x - a.x, p.y - a.y) > far);
+}
+
+// Ένα μικρό συννεφάκι σκέψης με ερωτηματικό στην αρχή κάθε πρόβλεψης, για να
+// ξεχωρίζει από ό,τι ζωγραφίζεται με κηρομπογιά, χωρίς να χρειάζεται ανάγνωση.
+function drawThought(x, y) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,253,248,0.95)';
+  ctx.strokeStyle = PREDICT_COLOR;
+  ctx.lineWidth = 2;
+  for (const [cx, cy, r] of [[x - 7, y + 9, 2.5], [x - 3, y + 3, 3.5], [x + 8, y - 10, 11]]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.fillStyle = PREDICT_COLOR;
+  ctx.font = '700 14px Comfortaa, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('?', x + 8, y - 9);
+  ctx.restore();
+}
+
+function predictionPath(pts) {
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+}
+
+function drawPredictions() {
+  const k = state.ppm;
+  const live = state.drag && state.drag.kind === 'predict' ? state.drag.pts : null;
+  if (!state.predictions.length && !live) return;
+  const w = isSmall() ? 5 : 4;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const strokes = state.predictions.map((s) => ({ dot: s.dot, pts: s.pts.map(([x, y]) => [x * k, y * k]) }));
+  if (live) strokes.push({ pts: live, live: true });
+  for (const s of strokes) {
+    const [x0, y0] = s.pts[0];
+    if (s.dot) {
+      // Ένα σημείο: ένας στόχος, εκεί που το παιδί πιστεύει ότι θα σταματήσει κάτι.
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = 'rgba(255,253,248,0.9)';
+      ctx.lineWidth = w + 3;
+      ctx.beginPath();
+      ctx.arc(x0, y0, 13, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = PREDICT_COLOR;
+      ctx.lineWidth = w - 1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(x0 - 6, y0 - 6); ctx.lineTo(x0 + 6, y0 + 6);
+      ctx.moveTo(x0 + 6, y0 - 6); ctx.lineTo(x0 - 6, y0 + 6);
+      ctx.stroke();
+      drawThought(x0 + 12, y0 - 14);
+      continue;
+    }
+    predictionPath(s.pts);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(255,253,248,0.85)';
+    ctx.lineWidth = w + 4;
+    ctx.stroke();
+    ctx.setLineDash([11, 8]);
+    ctx.strokeStyle = s.live ? rgba(PREDICT_COLOR, 0.7) : PREDICT_COLOR;
+    ctx.lineWidth = w;
+    ctx.stroke();
+    // Ένα βελάκι στο τέλος δείχνει προς τα πού πιστεύουμε ότι θα πάει.
+    if (s.pts.length > 2) {
+      const [x1, y1] = s.pts[s.pts.length - 1];
+      let j = s.pts.length - 2;
+      while (j > 0 && Math.hypot(x1 - s.pts[j][0], y1 - s.pts[j][1]) < 12) j--;
+      const a = Math.atan2(y1 - s.pts[j][1], x1 - s.pts[j][0]);
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(x1 + Math.cos(a) * 4, y1 + Math.sin(a) * 4);
+      ctx.lineTo(x1 + Math.cos(a + 2.5) * 13, y1 + Math.sin(a + 2.5) * 13);
+      ctx.lineTo(x1 + Math.cos(a - 2.5) * 13, y1 + Math.sin(a - 2.5) * 13);
+      ctx.closePath();
+      ctx.fillStyle = PREDICT_COLOR;
+      ctx.fill();
+    }
+    if (!s.live) drawThought(x0, y0 - 6);
+  }
+  ctx.restore();
+}
+
+// Δίδυμος κόσμος
+//
+// Ένα κουμπί φτιάχνει δίπλα στη σκηνή ένα ακριβές αντίγραφό της, τον κόσμο Β. Το παιδί
+// αλλάζει ένα μόνο πράγμα στον Β, για παράδειγμα το υλικό μιας μπάλας ή την κλίση μιας
+// ράμπας, και με την Έναρξη οι δύο κόσμοι κινούνται μαζί. Έτσι φαίνεται τι κάνει η μία
+// αλλαγή, που είναι ο έλεγχος μεταβλητών της διερεύνησης, χωρίς οδηγίες. Ό,τι διαφέρει
+// στον Β από τον Α παίρνει ένα σημάδι, πριν από την Έναρξη. Οι δύο κόσμοι είναι κομμάτια
+// του ίδιου φύλλου, αρκετά μακριά για να μην αγγίζονται, οπότε η βαρύτητα, ο αέρας και
+// το δάπεδο είναι κοινά. Με τοίχους δεν χωρούν δύο κόσμοι.
+
+const TWIN_COLOR = '#2f6f9f';
+
+const twinActive = () => !!state.twin && objects.some((o) => o.spec.twinOf !== undefined);
+
+// Ένα σώμα ανήκει στον Β αν είναι δίδυμο ενός σώματος του Α ή αν ζωγραφίστηκε στη
+// μεριά του Β. Μετρά η θέση όπου στήθηκε, όχι όπου βρίσκεται την ώρα της κίνησης.
+const inWorldB = (o) => !!state.twin && (o.spec.twinOf !== undefined || o.home.x > state.twin.x);
+
+function syncTwinSides() {
+  if (!physics) return;
+  const s = new WeakSet();
+  if (state.twin) for (const o of objects) if (o.body && inWorldB(o)) s.add(o.body);
+  physics.inB = s;
+}
+
+// Η εικόνα της αρχής, τη στιγμή που φτιάχτηκε ο Β. Με αυτήν συγκρίνεται κάθε κόσμος,
+// ώστε κάθε λίστα να γράφει τι άλλαξε ο χρήστης στον δικό της κόσμο.
+function twinSummary(spec, home, dx = 0) {
+  const m = spec.mat || {};
+  return {
+    m: spec.material, lq: spec.kind === 'liquid',
+    mat: [m.density, m.friction, m.restitution, m.rolling, m.viscosity].join(','),
+    fx: !!spec.fixed, ml: JSON.stringify(spec.massLock || null), th: spec.thickness,
+    x: home.x - dx, y: home.y, a: home.a || 0,
+  };
+}
+
+function jointSummary(j, dx = 0) {
+  return {
+    k: j.k ?? null, len: j.length ?? null, d: j.damping ?? null, mo: j.motor ?? null, ax: j.axle || null,
+    meter: !!j.meter, lb: j.b === null || j.b === undefined ? [j.lb[0] - dx, j.lb[1]] : null,
+  };
+}
+
+// Τα αναγνωριστικά μιας σύνδεσης είναι τα σώματα που ενώνει, με τα αναγνωριστικά του Α.
+const baseIdOf = (o) => (o ? (o.spec.twinOf ?? o.spec.id) : 's');
+const jointKeyOf = (kind, a, b, via) => `${kind}:${a}:${b}${via && via.length ? ':' + via.join(',') : ''}`;
+
+function liveBase() {
+  const objs = {}, js = {}, count = new Map();
+  for (const o of objects) if (!inWorldB(o)) objs[o.spec.id] = twinSummary(o.restShape ? { ...o.spec, ...o.restShape } : o.spec, o.home);
+  for (const j of joints) {
+    if (inWorldB(j.a)) continue;
+    const k0 = jointKeyOf(j.kind, baseIdOf(j.a), baseIdOf(j.b), j.via && j.via.map(baseIdOf));
+    const n = (count.get(k0) || 0) + 1;
+    count.set(k0, n);
+    js[`${k0}#${n}`] = jointSummary(j);
+  }
+  return { objs, joints: js, world: { ...recA() } };
+}
+
+function checkBase(b) {
+  if (!b || typeof b !== 'object' || !b.objs || typeof b.objs !== 'object' || !b.joints || typeof b.joints !== 'object') return null;
+  const world = checkRec(b.world);
+  return world ? { objs: b.objs, joints: b.joints, world } : null;
+}
+
+const nearly = (a, b, tol = 1e-6) => (a === b) || (isNum(a) && isNum(b) && Math.abs(a - b) <= tol * Math.max(1, Math.abs(a), Math.abs(b)));
+const lowerWord = (s) => s.toLocaleLowerCase(lang() === 'el' ? 'el-GR' : 'en-GB');
+
+function matWord(id, liquid) {
+  if (id === CUSTOM.id) return t('tw_customMat');
+  if (id === CUSTOM_LIQUID.id) return t('tw_customLiquid');
+  // Μετά το από θέλει αιτιατική: από πάγο, από σίδηρο, από χαλκό, από φελλό.
+  const w = lowerWord(t(id));
+  return !liquid && lang() === 'el' ? w.replace(/ος$/, 'ο') : w;
+}
+const bodySubject = (s) => (s.lq ? t('tw_liquid', { a: matWord(s.m, true) }) : t('tw_body', { a: matWord(s.m) }));
+const jointSubject = (kind, meter) => t(meter ? 'tw_j_meter' : `tw_j_${kind}`);
+
+// Τι άλλαξε σε κάθε κόσμο από την αρχή. Κάθε αλλαγή έχει ένα κλειδί, τη μεταβλητή που
+// άλλαξε. Η ίδια μεταβλητή που αλλάζει και στους δύο κόσμους μετρά μία φορά.
+const placeTol = () => Math.max(1e-3, 8 / state.ppm);
+
+function twinChanges() {
+  const tw = state.twin, base = tw && tw.base;
+  if (!base) return null;
+  const out = { A: [], B: [], keys: new Set(), marked: new Set() };
+  const add = (side, key, text, obj) => {
+    out[side].push(text);
+    out.keys.add(key);
+    if (obj) out.marked.add(obj);
+  };
+  const seen = { A: new Set(), B: new Set() };
+  for (const o of objects) {
+    const side = inWorldB(o) ? 'B' : 'A';
+    const bid = side === 'B' ? o.spec.twinOf : o.spec.id;
+    const b = bid !== undefined ? base.objs[bid] : undefined;
+    const s = twinSummary(o.spec, o.home, side === 'B' ? tw.dx : 0);
+    if (!b) {
+      add(side, `new:${o.spec.id}`, s.lq ? t('tw_newLiquid', { a: matWord(s.m, true) }) : t('tw_new', { a: matWord(s.m) }), o);
+      continue;
+    }
+    seen[side].add(String(bid));
+    const who = bodySubject(b);
+    if (s.m !== b.m) add(side, `o${bid}:mat`, t(b.lq ? 'tw_liquidMaterial' : 'tw_material', { s: who, b: matWord(s.m, b.lq) }), o);
+    else if (s.mat !== b.mat) add(side, `o${bid}:mat`, t('tw_matprop', { s: who }), o);
+    if (s.fx !== b.fx && !b.lq) add(side, `o${bid}:fixed`, t(s.fx ? 'tw_fixed' : 'tw_moving', { s: who }), o);
+    if (s.ml !== b.ml) add(side, `o${bid}:mass`, t('tw_mass', { s: who }), o);
+    if (!nearly(s.th, b.th)) add(side, `o${bid}:thick`, t('tw_thick', { s: who }), o);
+    // Μια μετακίνηση λίγων pixel, όπως όταν το Χέρι μόλις ακούμπησε ένα σώμα, δεν μετρά.
+    if (Math.hypot(s.x - b.x, s.y - b.y) > placeTol() || Math.abs(s.a - b.a) > 0.035) add(side, `o${bid}:place`, t('tw_place', { s: who }), o);
+  }
+  for (const side of ['A', 'B']) {
+    for (const [id, b] of Object.entries(base.objs)) {
+      if (!seen[side].has(id)) add(side, `o${id}:gone`, t('tw_gone', { s: bodySubject(b) }));
+    }
+  }
+  // Οι συνδέσεις.
+  const jseen = { A: new Set(), B: new Set() }, count = { A: new Map(), B: new Map() };
+  for (const j of joints) {
+    const side = inWorldB(j.a) ? 'B' : 'A';
+    const k0 = jointKeyOf(j.kind, baseIdOf(j.a), baseIdOf(j.b), j.via && j.via.map(baseIdOf));
+    const n = (count[side].get(k0) || 0) + 1;
+    count[side].set(k0, n);
+    const key = `${k0}#${n}`;
+    const b = base.joints[key];
+    const who = jointSubject(j.kind, j.meter);
+    if (!b || (side === 'B' && j.a.spec.twinOf === undefined)) {
+      add(side, `j${key}:new:${side}`, t('tw_jnew', { j: who }));
+      continue;
+    }
+    jseen[side].add(key);
+    const s = jointSummary(j, side === 'B' ? state.twin.dx : 0);
+    if (!nearly(s.k, b.k)) add(side, `j${key}:k`, t(s.k > b.k ? 'tw_jkUp' : 'tw_jkDown', { j: who }));
+    if (!nearly(s.len, b.len)) add(side, `j${key}:len`, t('tw_jlen', { j: who }));
+    if (!nearly(s.d, b.d)) add(side, `j${key}:damp`, t('tw_jdamp', { j: who }));
+    if (!nearly(s.mo, b.mo)) add(side, `j${key}:motor`, t('tw_motor', { j: who }));
+    if (s.ax !== b.ax) add(side, `j${key}:axle`, t('tw_axle', { j: who }));
+    if (s.lb && b.lb && Math.hypot(s.lb[0] - b.lb[0], s.lb[1] - b.lb[1]) > placeTol()) add(side, `j${key}:place`, t('tw_jplace', { j: who }));
+  }
+  for (const side of ['A', 'B']) {
+    for (const key of Object.keys(base.joints)) {
+      if (jseen[side].has(key)) continue;
+      const kind = key.split(':')[0];
+      add(side, `j${key}:gone`, t('tw_jgone', { j: jointSubject(kind, base.joints[key].meter) }));
+    }
+  }
+  // Ο κόσμος.
+  const w0 = base.world;
+  for (const [side, r] of [['A', recA()], ['B', recB()]]) {
+    const g0 = recGravity(w0), g1 = recGravity(r);
+    if (g0.id !== g1.id || !nearly(g0.g, g1.g) || !nearly(g0.angle, g1.angle)) {
+      const text = g1.id === 'gNone' ? t('tw_gravityNone') : g1.id === 'gCustom' ? t('tw_gravityCustom') : t('tw_gravity', { w: t('where_' + g1.id) });
+      add(side, 'w:gravity', text);
+    }
+    if (r.airId !== w0.airId) add(side, 'w:air', r.airId === 'airNone' ? t('tw_airNone') : t('tw_air', { b: lowerWord(t(r.airId)) }));
+    if (Math.abs(r.wind - w0.wind) > 0.05) add(side, 'w:wind', t('tw_wind'));
+    if ((r.losses === false) !== (w0.losses === false)) add(side, 'w:losses', t(r.losses === false ? 'tw_lossesOff' : 'tw_lossesOn'));
+    const d0 = recGround(w0), d1 = recGround(r);
+    if (r.groundId !== w0.groundId || !nearly(d0.friction, d1.friction) || !nearly(d0.rolling, d1.rolling)) {
+      add(side, 'w:ground', d1.custom ? t('tw_groundCustom') : t('tw_ground', { b: lowerWord(t(r.groundId)) }));
+    }
+  }
+  return out;
+}
+
+// Οι δύο λίστες πάνω από τους κόσμους. Αν ο χρήστης αλλάξει περισσότερες από μία
+// μεταβλητές, μια υπενθύμιση λέει ότι σε μια διερεύνηση αλλάζουμε μία κάθε φορά, με
+// λόγια για την ηλικία του. Η υπενθύμιση εμφανίζεται και ως μήνυμα τη στιγμή της αλλαγής.
+let twinView = { at: 0, text: '', marked: new Set() };
+function updateTwinPanel() {
+  const panel = $('twinPanel');
+  if (!twinActive() || !state.twin.base) {
+    if (!panel.hidden) panel.hidden = true;
+    twinView.marked = new Set();
+    return;
+  }
+  const now = performance.now();
+  if (now - twinView.at > 200 || panel.hidden) {
+    twinView.at = now;
+    const ch = twinChanges();
+    twinView.marked = ch.marked;
+    const many = ch.keys.size > 1;
+    const warnKey = many ? `twinOneVar_${state.level}` : null;
+    const text = JSON.stringify([ch.A, ch.B, warnKey, state.level, lang()]);
+    if (text !== twinView.text) {
+      twinView.text = text;
+      for (const side of ['A', 'B']) {
+        const ul = $(`twinList${side}`);
+        ul.innerHTML = '';
+        // Μια πολύ μεγάλη λίστα δεν σκεπάζει το φύλλο. Μετά τις έξι γράφει πόσες ακόμη.
+        let items = ch[side].length ? ch[side] : [t('twinSame')];
+        if (items.length > 6) items = [...items.slice(0, 5), t('twinMore', { n: items.length - 5 })];
+        for (const s of items) {
+          const li = document.createElement('li');
+          li.textContent = s;
+          if (!ch[side].length) li.className = 'none';
+          ul.append(li);
+        }
+      }
+      const warn = $('twinWarn');
+      warn.hidden = !warnKey;
+      warn.textContent = warnKey ? t(warnKey) : '';
+      $('twinNote').hidden = ch.keys.size > 0;
+    }
+    // Η παρέμβαση: κάθε φορά που προστίθεται μια αλλαγή και υπάρχει λόγος υπενθύμισης.
+    if (state.twinVarCount !== null && ch.keys.size > state.twinVarCount && warnKey) toast(warnKey);
+    state.twinVarCount = ch.keys.size;
+  }
+  panel.hidden = false;
+  panel.classList.toggle('dim', state.sim === 'running');
+  // Οι δύο κάρτες κάθονται δεξιά και αριστερά από το σύνορο, όσο χωρούν στην οθόνη.
+  const sx = originX() + state.twin.x * state.ppm;
+  const w = panel.offsetWidth;
+  const left = Math.min(Math.max(sx - w / 2, 8), Math.max(8, state.W - w - 8));
+  const top = state.W <= 760 ? 186 : 146;
+  if (panel.style.left !== `${left}px`) panel.style.left = `${left}px`;
+  if (panel.style.top !== `${top}px`) panel.style.top = `${top}px`;
+}
+
+// Αλλαγή όλης της σκηνής, από ένα έτοιμο πείραμα ή από τον Δίδυμο κόσμο, που αναιρείται.
+// Τα σώματα που φεύγουν κρατιούνται όπως είναι, όπως με τον Καθαρισμό, ώστε η Αναίρεση
+// να τα ξαναβάζει και να ισχύουν και οι παλιότερες αναιρέσεις.
+function worldSnapshot() {
+  return { w: sceneData().world, preds: state.predictions };
+}
+
+function restoreWorld(s) {
+  applyWorldData(s.w);
+  state.predictions = s.preds;
+  if (state.twin && !state.twin.base) state.twin.base = liveBase();
+}
+
+function detachAll() {
+  if (panelObj) closeObjPanel();
+  if (jointPanel) closeJointPanel();
+  physics.grab = null;
+  state.selected = null;
+  return [...objects].reverse().map((o) => detachObject(o)).filter(Boolean);
+}
+
+function reviveItems(items) {
+  for (const it of [...items].reverse()) reviveObject(it.obj, it.pose, it.index);
+  const back = items.flatMap((it) => it.joints || []).sort((x, y) => x.index - y.index);
+  for (const it of back) attachJoint(it.joint, it.index);
+  pourSig = '';
+  physics.pocketState = new WeakMap();
+  physics.gearLinks.clear();
+  physics.gearAngle = new WeakMap();
+  syncTwinSides();
+}
+
+function sceneSwap(data) {
+  const bad = checkScene(data);
+  if (bad) { toast(bad); return false; }
+  if (state.sim !== 'edit') resetWorld();
+  editWorld('A');
+  const before = worldSnapshot();
+  const out = detachAll();
+  loadScene(data, true);
+  record({ type: 'scene', out, before, after: worldSnapshot() });
+  return true;
+}
+
+function undoScene(a, back) {
+  if (state.sim !== 'edit') resetWorld();
+  editWorld('A');
+  // Ο κόσμος που αφήνουμε κρατιέται όπως είναι τώρα, ώστε η Επανάληψη να τον φέρνει
+  // πίσω με όσες ρυθμίσεις άλλαξαν στο μεταξύ, όπως τη βαρύτητα του Β.
+  if (back) a.after = worldSnapshot(); else a.before = worldSnapshot();
+  const gone = detachAll();
+  reviveItems(back ? a.out : a.in);
+  if (back) { a.in = gone; a.out = null; } else { a.out = gone; a.in = null; }
+  restoreWorld(back ? a.before : a.after);
+  state.twinVarCount = null;
+  updateUi();
+}
+
+function toggleTwin() {
+  if (twinActive()) {
+    editWorld('A');
+    const data = sceneData();
+    // Φεύγει ό,τι ανήκει στον Β: τα δίδυμα και ό,τι ζωγραφίστηκε στη μεριά του.
+    const keep = data.objects.map((it) => it.spec.twinOf === undefined && it.home.x < state.twin.x);
+    const newIndex = [];
+    let n = 0;
+    keep.forEach((k, i) => { newIndex[i] = k ? n++ : -1; });
+    const idx = (i) => (i === null || i === undefined ? i : newIndex[i]);
+    data.objects = data.objects.filter((_, i) => keep[i]);
+    data.joints = data.joints
+      .filter((j) => keep[j.a] && (j.b === null || j.b === undefined || keep[j.b]) && !(j.via || []).some((v) => !keep[v]))
+      .map((j) => ({ ...j, a: idx(j.a), b: idx(j.b), via: j.via ? j.via.map(idx) : undefined }));
+    const tw = state.twin;
+    Object.assign(data.world, { twin: undefined, viewW: tw.viewW0 ?? data.world.viewW, camX: tw.camX0 ?? data.world.camX, viewY: tw.viewY0 ?? data.world.viewY });
+    // Οι προβλέψεις που ζωγραφίστηκαν στη μεριά του Β φεύγουν μαζί του.
+    if (data.world.predictions) {
+      data.world.predictions = data.world.predictions.filter((s) => s.pts.some(([x]) => x < tw.x));
+      if (!data.world.predictions.length) data.world.predictions = undefined;
+    }
+    sceneSwap(data);
+    toast('twinOff');
+    return;
+  }
+  if (!objects.length) { toast('twinEmpty'); return; }
+  if (state.walls) { toast('twinWalls'); return; }
+  const data = sceneData();
+  let x0 = Infinity, x1 = -Infinity;
+  for (const it of data.objects) {
+    const r = it.spec.radius || 0;
+    x0 = Math.min(x0, it.home.x - r);
+    x1 = Math.max(x1, it.home.x + r);
+  }
+  for (const j of data.joints) {
+    if (j.b === null || j.b === undefined) { x0 = Math.min(x0, j.lb[0]); x1 = Math.max(x1, j.lb[0]); }
+  }
+  const width = x1 - x0;
+  const gap = Math.max(1.2, 0.3 * width);
+  const dx = width + gap;
+  const n = data.objects.length;
+  let maxId = Math.max(0, ...data.objects.map((it) => it.spec.id || 0));
+  const copies = data.objects.map((it) => {
+    const spec = JSON.parse(JSON.stringify(it.spec));
+    spec.twinOf = it.spec.id;
+    spec.id = ++maxId;
+    // Τα παράθυρα ενέργειας δεν διπλασιάζονται, για να μη γεμίσει η οθόνη.
+    delete spec.showEnergy;
+    const copy = { spec, home: { ...it.home, x: it.home.x + dx } };
+    if (it.pour) copy.pour = { ...it.pour, polys: it.pour.polys.map((poly) => poly.map(([x, y]) => [x + dx, y])) };
+    return copy;
+  });
+  const jcopies = data.joints.map((j) => ({
+    ...j,
+    a: j.a + n,
+    b: j.b === null || j.b === undefined ? j.b : j.b + n,
+    lb: j.b === null || j.b === undefined ? [j.lb[0] + dx, j.lb[1]] : j.lb,
+    via: j.via ? j.via.map((v) => v + n) : undefined,
+    showEnergy: undefined,
+  }));
+  data.objects.push(...copies);
+  data.joints.push(...jcopies);
+  const span = x1 + dx - x0;
+  // Η αρχή για τις λίστες των αλλαγών: τα σώματα, οι συνδέσεις και ο κόσμος του Α.
+  const base = { objs: {}, joints: {}, world: { ...worldRec() } };
+  for (const it of data.objects.slice(0, n)) base.objs[it.spec.id] = twinSummary(it.spec, it.home);
+  const count = new Map();
+  for (const j of data.joints.slice(0, data.joints.length - jcopies.length)) {
+    const id = (i) => (i === null || i === undefined ? 's' : data.objects[i].spec.id);
+    const k0 = jointKeyOf(j.kind, id(j.a), id(j.b), j.via && j.via.map(id));
+    const c = (count.get(k0) || 0) + 1;
+    count.set(k0, c);
+    base.joints[`${k0}#${c}`] = jointSummary(j);
+  }
+  data.world.twin = {
+    x: x1 + gap / 2, dx, viewW0: state.viewW, camX0: state.camX, viewY0: state.viewY,
+    world: { ...worldRec(), gravityCustom: { ...worldRec().gravityCustom }, groundCustom: { ...worldRec().groundCustom } }, base,
+  };
+  data.world.viewW = Math.min(Math.max(span * 1.3, state.viewW), WORLD_MAX_M);
+  data.world.camX = (x0 + x1 + dx) / 2;
+  sceneSwap(data);
+  toast('twinOn');
+}
+
+function drawTwinBorder() {
+  if (!twinActive()) return;
+  const k = state.ppm;
+  const x = state.twin.x * k;
+  const top = -(state.viewY + visibleHeightM()) * k;
+  ctx.save();
+  ctx.setLineDash([12, 10]);
+  ctx.strokeStyle = rgba(TWIN_COLOR, 0.55);
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x, 0);
+  ctx.lineTo(x, top);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Το σημάδι της αλλαγής, ένα πορτοκαλί αστεράκι πάνω από κάθε σώμα που άλλαξε σε σχέση
+// με την αρχή, σε όποιον κόσμο κι αν είναι. Πριν από την Έναρξη και σε παύση, γιατί την
+// ώρα της κίνησης οι θέσεις διαφέρουν έτσι κι αλλιώς.
+function drawTwinMarks() {
+  if (!twinActive() || state.sim === 'running') return;
+  const k = state.ppm;
+  const marked = [...twinView.marked].filter((o) => objects.includes(o) && !isLiquid(o));
+  ctx.save();
+  for (const o of marked) {
+    const p = o.body.translation();
+    const x = p.x * k, y = (p.y - o.spec.radius) * k - 16;
+    ctx.fillStyle = '#e8892b';
+    ctx.strokeStyle = 'rgba(255,253,248,0.95)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 ? 5 : 11, a = -Math.PI / 2 + (i * Math.PI) / 5;
+      ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.stroke();
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 // Σχεδίαση στην οθόνη
@@ -3559,7 +4878,7 @@ function drawGrab() {
 
 function drawPreview() {
   const d = state.drag;
-  if (!d || d.kind === 'eraser' || d.kind === 'pan' || d.kind === 'move' || d.kind === 'rotate' || d.kind === 'jointTap') return;
+  if (!d || d.kind === 'eraser' || d.kind === 'pan' || d.kind === 'move' || d.kind === 'rotate' || d.kind === 'jointTap' || d.kind === 'predict') return;
   if (d.kind === 'grab') {
     drawGrab();
     return;
@@ -3603,6 +4922,21 @@ function drawPreview() {
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+  } else if (d.kind === 'shape' && (state.shape === 'balance' || state.shape === 'scale')) {
+    const solid = MATERIAL_BY_ID[state.material].color;
+    const polys = [];
+    if (state.shape === 'balance') {
+      const g = balanceGeometry(d.start, d.end);
+      polys.push([g.stand, false], [g.beam, true], ...g.trays.map((t) => [t, false]));
+      ctx.strokeStyle = rgba('#b03a48', 0.6);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      g.trays.forEach((t, i) => { for (const p of [t[0], t[3]]) { ctx.moveTo(p[0], p[1]); ctx.lineTo(g.hooks[i][0], g.hooks[i][1]); } });
+      ctx.stroke();
+    } else {
+      polys.push([scaleGeometry(d.start, d.end).outline, true]);
+    }
+    for (const [pts, closed] of polys) crayonStroke(ctx, pts, closed, LINE_WIDTH_PX, solid, seeded(3));
   } else if (d.kind === 'shape' && ['glass', 'overflow', 'basin'].includes(state.shape)) {
     const solid = MATERIAL_BY_ID[state.material].color;
     crayonStroke(ctx, containerPoints(state.shape, d.start, d.end), false, LINE_WIDTH_PX, solid, seeded(3));
@@ -3645,6 +4979,8 @@ function drawRuler() {
   const x1 = state.W - 22, x0 = x1 - L * k;
   const y = state.floorPx - 18;
   ctx.save();
+  // Όταν ο χάρακας ακουμπά ένα σώμα γίνεται ημιδιάφανος, για να μη σκεπάζει το σχέδιο.
+  if (rulerOverBody(x0 - 8, y - 28, x1 + 8, y + 6)) ctx.globalAlpha = 0.28;
   ctx.fillStyle = 'rgba(251,247,238,0.85)';
   ctx.fillRect(x0 - 8, y - 28, x1 - x0 + 16, 34);
   ctx.strokeStyle = 'rgba(58,50,39,0.7)';
@@ -3662,6 +4998,18 @@ function drawRuler() {
   ctx.textAlign = 'center';
   if (!isSmall()) ctx.fillText(lengthLabel(L), (x0 + x1) / 2, y - 12);
   ctx.restore();
+}
+
+function rulerOverBody(rx0, ry0, rx1, ry1) {
+  const k = state.ppm;
+  for (const o of objects) {
+    if (isLiquid(o) || !o.body) continue;
+    const p = o.body.translation();
+    const [sx, sy] = worldToScreen(p.x, p.y);
+    const r = o.spec.radius * k + 4;
+    if (sx + r > rx0 && sx - r < rx1 && sy + r > ry0 && sy - r < ry1) return true;
+  }
+  return false;
 }
 
 // Δείκτες για σώματα έξω από το πλάνο. Ένα βελάκι στο χρώμα του σώματος δείχνει
@@ -3728,10 +5076,25 @@ function draw() {
   ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
   if (state.paper) ctx.drawImage(state.paper, 0, 0, state.W, state.H);
   const oy = originY();
-  if (state.ground) ctx.drawImage(state.ground, 0, oy - 6, state.W, state.ground.cssH);
+  if (state.ground) {
+    // Με Δίδυμο κόσμο, το δάπεδο του Α σταματά στο σύνορο και από εκεί αρχίζει του Β.
+    const sx = state.twin && state.groundB ? originX() + state.twin.x * state.ppm : Infinity;
+    for (const [img, x0, x1] of [[state.ground, -Infinity, sx], [state.groundB, sx, Infinity]]) {
+      if (!img || x1 <= 0 || x0 >= state.W) continue;
+      ctx.save();
+      const l = Math.max(x0, 0), r = Math.min(x1, state.W);
+      ctx.beginPath();
+      ctx.rect(l, oy - 12, r - l, img.cssH + 12);
+      ctx.clip();
+      ctx.drawImage(img, 0, oy - 6, state.W, img.cssH);
+      ctx.restore();
+    }
+  }
+  updateTwinPanel();
   ctx.save();
   ctx.translate(originX(), oy);
   drawWalls();
+  drawTwinBorder();
   drawTrails();
   drawObjects(false);
   drawObjects(true);
@@ -3739,6 +5102,9 @@ function draw() {
   drawJoints();
   drawForces();
   drawThermometers();
+  drawScales();
+  drawPredictions();
+  drawTwinMarks();
   drawPreview();
   ctx.restore();
   drawRotateHandle();
@@ -3762,6 +5128,7 @@ function frame(now) {
     acc += dt * Math.max(state.timeScale, 1);
     let n = 0;
     while (acc >= STEP && n < 12) {
+      if (state.extremes && extremeStep()) { acc = 0; break; }
       physics.step(objects);
       afterStep();
       acc -= STEP;
@@ -3787,8 +5154,7 @@ function measureFloor() {
 }
 
 // Το έδαφος ζωγραφίζεται μία φορά, σε δική του εικόνα, ώστε να ανεβοκατεβαίνει με την κάμερα.
-function makeGround() {
-  const gm = groundMaterial();
+function makeGround(gm) {
   const c = document.createElement('canvas');
   c.cssH = state.H + 12;
   c.width = Math.ceil(state.W * state.dpr);
@@ -3797,10 +5163,11 @@ function makeGround() {
   g.scale(state.dpr, state.dpr);
   g.fillStyle = gm.fill;
   g.fillRect(0, 6, state.W, c.cssH);
-  const rand = seeded(11);
-  const pts = [];
-  for (let x = -10; x <= state.W + 10; x += 24) pts.push([x, 6 + (rand() - 0.5) * 1.5]);
-  crayonStroke(g, pts, false, 6, gm.color, rand);
+  // Η γραμμή του δαπέδου είναι ίσια, με την πάνω άκρη της ακριβώς στο ύψος του δαπέδου της
+  // μηχανής. Πριν ήταν γραμμή κηρομπογιάς με μικρά βουναλάκια και με το δάπεδο στη μέση της,
+  // οπότε ένα σώμα που ακουμπούσε φαινόταν να βυθίζεται ή να αιωρείται λίγο.
+  g.fillStyle = gm.color;
+  g.fillRect(0, 6, state.W, 4);
   return c;
 }
 
@@ -3813,7 +5180,7 @@ function resize() {
   state.ppm = state.W / state.viewW;
   state.floorPx = measureFloor();
   state.paper = makePaper(state.W, state.H);
-  state.ground = makeGround();
+  refreshGrounds();
   rebuildSprites();
   clampCamera();
 }
@@ -3857,6 +5224,7 @@ function buildTicks() {
 }
 
 function updateUi() {
+  syncTwinSides();
   document.querySelectorAll('[data-tool]').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.tool === state.tool));
   });
@@ -3883,23 +5251,36 @@ function updateUi() {
   $('instrumentsHelp').textContent = t(isBig() ? 'instrumentsHelpBig' : 'instrumentsHelp');
   $('undoBtn').disabled = !undoStack.length;
   $('redoBtn').disabled = !redoStack.length;
-  $('clearBtn').disabled = !objects.length;
+  $('clearBtn').disabled = !hasWork();
   $('resetBtn').disabled = state.sim === 'edit';
   $('stepBtn').disabled = state.sim === 'running';
   playBtn.classList.toggle('running', state.sim === 'running');
+  // Ένα πλαίσιο γύρω από το φύλλο δείχνει την κατάσταση χωρίς να χρειάζεται ανάγνωση:
+  // πράσινο όσο ο κόσμος κινείται, κίτρινο διακεκομμένο σε παύση, τίποτα στη σχεδίαση.
+  document.body.classList.toggle('sim-running', state.sim === 'running');
+  document.body.classList.toggle('sim-paused', state.sim === 'paused');
   const label = state.sim === 'running' ? 'pause' : state.sim === 'paused' ? 'resume' : 'start';
   const pl = $('playLabel');
   pl.dataset.i18n = label;
   pl.textContent = t(label);
   const toasting = performance.now() < state.toastUntil;
   $('hint').classList.toggle('gone', objects.length > 0 && !toasting);
+  // Με σώματα στο φύλλο τα μηνύματα πηγαίνουν πάνω, για να μη σκεπάζουν το σχέδιο.
+  $('hint').classList.toggle('above', objects.length > 0);
   canvas.classList.toggle('erasing', state.tool === 'eraser');
+  canvas.classList.toggle('predicting', state.tool === 'predict');
+  $('twinBtn').setAttribute('aria-pressed', String(twinActive()));
+  if (!state.predictions.length) hideReflect();
+  $('twinBtn').disabled = !objects.length && !twinActive();
   canvas.classList.toggle('hand', state.tool === 'hand');
+  canvas.classList.toggle('selecting', state.tool === 'select');
   updateScaleLabels();
 }
 
-function closeShapes() {
+// Κλείνει τα μενού της στήλης, εκτός από ένα. Ανοιχτό μένει πάντα ένα μόνο μενού.
+function closeShapes(except = null) {
   for (const [btn, menu] of [[shapesBtn, shapesMenu], [$('joinBtn'), $('joinMenu')], [$('sceneBtn'), $('sceneMenu')]]) {
+    if (menu === except) continue;
     menu.hidden = true;
     btn.setAttribute('aria-expanded', 'false');
   }
@@ -3919,6 +5300,7 @@ function buildPalette() {
     b.innerHTML = `<span class="stick" style="background-color:${m.color};--tip:${m.tip}"></span><span data-i18n="${m.id}">${t(m.id)}</span>`;
     b.addEventListener('click', () => {
       if (state.kind === 'liquid') state.liquid = m.id; else state.material = m.id;
+      setMaterialGrid(false);
       if (m.custom) openEditor(); else closeEditor();
       updateUi();
     });
@@ -3981,6 +5363,14 @@ function openEditor() {
   editor.hidden = false;
 }
 
+// Αν το πλήκτρο πατήθηκε μέσα σε πεδίο όπου γράφουμε ή σε ρυθμιστικό.
+function typingIn(el) {
+  if (!el || !el.tagName) return false;
+  if (el.isContentEditable) return true;
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+  return el.tagName === 'INPUT' && !['button', 'checkbox', 'radio'].includes(el.type);
+}
+
 function closeEditor() {
   editor.hidden = true;
 }
@@ -4026,17 +5416,30 @@ function setAboutOpen(open) {
     if (jointPanel) closeJointPanel();
     document.querySelectorAll('pre[data-license]').forEach((pre) => {
       if (pre.textContent.trim() || location.protocol === 'file:') return;
-      fetch(`vendor/licenses/${pre.dataset.license}`).then((r) => r.text()).then((txt) => { pre.textContent = txt; }).catch(() => {});
+      // Η άδεια της ίδιας της εφαρμογής είναι το LICENSE στη ρίζα, οι υπόλοιπες στο vendor.
+      const name = pre.dataset.license;
+      fetch(name === 'LICENSE' ? 'LICENSE' : `vendor/licenses/${name}`).then((r) => r.text()).then((txt) => { pre.textContent = txt; }).catch(() => {});
     });
   }
   $('aboutPanel').hidden = !open;
   $('aboutBtn').setAttribute('aria-expanded', String(open));
 }
 
+// Οι ρυθμίσεις σε τρεις καρτέλες: Γενικά, Κόσμος και Όργανα. Η καρτέλα κρατιέται στη
+// συσκευή. Στα νήπια δεν υπάρχουν καρτέλες και φαίνονται πάντα τα Γενικά.
+function setSettingsTab(tab) {
+  if (!['general', 'world', 'instruments'].includes(tab)) tab = 'general';
+  if (isSmall()) tab = 'general';
+  $('settings').dataset.tab = tab;
+  document.querySelectorAll('[data-settings-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.settingsTab === tab)));
+  if (!isSmall()) { try { localStorage.setItem('physketch.settingsTab', tab); } catch (e) { /* δεν πειράζει */ } }
+}
+
 function setSettingsOpen(open) {
   if (open) setAboutOpen(false);
   if (open && panelObj) closeObjPanel();
   if (open && jointPanel) closeJointPanel();
+  if (open) { updateWorldUi(); updateLogUi(); }
   $('settings').hidden = !open;
   $('settingsBtn').setAttribute('aria-expanded', String(open));
 }
@@ -4044,10 +5447,17 @@ function setSettingsOpen(open) {
 function wireUi() {
   document.querySelectorAll('.tools [data-tool]').forEach((b) => {
     if (b === shapesBtn || b.id === 'joinBtn') return;
-    b.addEventListener('click', () => { state.tool = b.dataset.tool; closeShapes(); updateUi(); });
+    b.addEventListener('click', () => {
+      state.tool = b.dataset.tool;
+      closeShapes();
+      updateUi();
+      if (state.tool === 'predict') toast('predictHint');
+    });
   });
+  $('twinBtn').addEventListener('click', () => { closeShapes(); toggleTwin(); });
   shapesBtn.addEventListener('click', () => {
     const open = shapesMenu.hidden;
+    closeShapes(shapesMenu);
     if (open) {
       const tools = document.querySelector('.tools').getBoundingClientRect();
       const btn = shapesBtn.getBoundingClientRect();
@@ -4119,6 +5529,7 @@ function wireUi() {
   $('redoBtn').addEventListener('click', redo);
   playBtn.addEventListener('click', togglePlay);
   $('resetBtn').addEventListener('click', resetWorld);
+  $('extremeBtn').addEventListener('click', () => setExtremes(!state.extremes));
   // Ένα βήμα του χρόνου, για να δούμε την κίνηση καρέ καρέ. Ξεκινά από την παύση.
   $('stepBtn').addEventListener('click', () => {
     if (!physics || state.sim === 'running') return;
@@ -4127,6 +5538,8 @@ function wireUi() {
     afterStep();
   });
   $('settingsBtn').addEventListener('click', () => setSettingsOpen($('settings').hidden));
+  document.querySelectorAll('[data-settings-tab]').forEach((b) => b.addEventListener('click', () => setSettingsTab(b.dataset.settingsTab)));
+  try { setSettingsTab(localStorage.getItem('physketch.settingsTab') || 'general'); } catch (e) { setSettingsTab('general'); }
   $('settingsClose').addEventListener('click', () => setSettingsOpen(false));
 
   worldSlider.value = logToValue(state.viewW, WORLD_MIN_M, WORLD_MAX_M);
@@ -4136,7 +5549,18 @@ function wireUi() {
     rebuildSprites();
   });
 
-  $('wallsBtn').addEventListener('click', () => setWalls(!state.walls));
+  $('wallsBtn').addEventListener('click', () => {
+    if (state.twin && !state.walls) { toast('twinWalls'); return; }
+    setWalls(!state.walls);
+    commitWorld();
+  });
+  $('lossesBtn').addEventListener('click', () => {
+    state.losses = !state.losses;
+    applyWorldSettings();
+    updateWorldUi();
+    commitWorld();
+  });
+  document.querySelectorAll('[data-world-edit]').forEach((b) => b.addEventListener('click', () => editWorld(b.dataset.worldEdit)));
   $('panSlidersBtn').addEventListener('click', () => setPanSliders(!state.panSliders));
   $('stopwatchBtn').addEventListener('click', () => setInstrument('stopwatch', !state.stopwatch));
   $('energyBtn').addEventListener('click', () => setInstrument('energy', !state.energy));
@@ -4145,6 +5569,8 @@ function wireUi() {
   makeDraggable($('stopwatch'));
   makeDraggable($('energyCard'));
   $('appVersion').textContent = APP_VERSION;
+  for (const lang of ['el', 'en']) $(lang === 'el' ? 'citeEl' : 'citeEn').innerHTML = citation(lang).html;
+  document.querySelectorAll('.cite-copy').forEach((b) => b.addEventListener('click', () => copyCitation(b.dataset.cite)));
   window.addEventListener('resize', keepWindowsOnScreen);
   try { setPanSliders(localStorage.getItem('physketch.panSliders') === '1'); } catch (e) { setPanSliders(false); }
 
@@ -4156,7 +5582,7 @@ function wireUi() {
   });
   $('panY').addEventListener('input', () => {
     const r = cameraRange();
-    state.viewY = (+$('panY').value / 1000) * r.maxUp;
+    state.viewY = r.minUp + (+$('panY').value / 1000) * (r.maxUp - r.minUp);
     clampCamera();
   });
 
@@ -4179,13 +5605,22 @@ function wireUi() {
     zoomAt(e.clientX, e.clientY, state.viewW * factor);
   }, { passive: false });
 
-  $('clearBtn').addEventListener('click', () => { $('clearModal').hidden = false; $('clearCancel').focus(); });
-  $('clearCancel').addEventListener('click', () => { $('clearModal').hidden = true; });
-  $('clearConfirm').addEventListener('click', () => {
-    $('clearModal').hidden = true;
-    // Η σειρά αφαίρεσης κρατιέται, ώστε η αναίρεση να τα ξαναβάζει στη σωστή θέση.
-    const items = [...objects].reverse().map((o) => detachObject(o)).filter(Boolean);
-    if (items.length) record({ type: 'remove', items });
+  document.querySelectorAll('[data-obj-tab]').forEach((b) => b.addEventListener('click', () => setObjTab(b.dataset.objTab)));
+  $('matGridBtn').addEventListener('click', () => setMaterialGrid(!document.querySelector('.palette').classList.contains('grid-open')));
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.palette')) setMaterialGrid(false); });
+  $('reflectYes').addEventListener('click', () => answerReflect(true));
+  $('reflectNo').addEventListener('click', () => answerReflect(false));
+  $('logCopy').addEventListener('click', copyLog);
+  $('logClear').addEventListener('click', () => askConfirm('logClearQuestion', 'logClearConfirm', () => {
+    try { localStorage.removeItem(LOG_KEY); } catch (e) { /* δεν πειράζει */ }
+    updateLogUi();
+  }));
+  $('confirmCancel').addEventListener('click', () => { confirmYes = null; $('confirmModal').hidden = true; });
+  $('confirmOk').addEventListener('click', () => {
+    $('confirmModal').hidden = true;
+    const f = confirmYes;
+    confirmYes = null;
+    if (f) f();
   });
   $('aboutBtn').addEventListener('click', () => setAboutOpen($('aboutPanel').hidden));
   $('aboutClose').addEventListener('click', () => setAboutOpen(false));
@@ -4204,15 +5639,31 @@ function wireUi() {
     });
   });
   window.addEventListener('keydown', (e) => {
-    if (!$('clearModal').hidden) {
-      if (e.key === 'Escape') $('clearModal').hidden = true;
+    // Όσο είναι ανοιχτό ένα παράθυρο, τα πλήκτρα ανήκουν σε αυτό. Το κενό και το Enter
+    // πατούν το κουμπί που έχει την εστίαση και το Esc κλείνει το παράθυρο.
+    const modal = [...document.querySelectorAll('.modal')].find((m) => !m.hidden);
+    if (modal) {
+      if (e.key === 'Escape') {
+        if (modal.id === 'confirmModal') confirmYes = null;
+        modal.hidden = true;
+      }
       return;
     }
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
-    else if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
-    else if (e.key === ' ' && e.target === document.body) { e.preventDefault(); togglePlay(); }
-    else if (e.key === 'Escape') { closeShapes(); setSettingsOpen(false); closeEditor(); }
+    if (mod && !typingIn(e.target) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+    else if (mod && !typingIn(e.target) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
+    // Το κενό ξεκινά και σταματά τον χρόνο παντού, εκτός από τα πεδία κειμένου και τα
+    // ρυθμιστικά, όπου έχει τη δική του δουλειά. Έτσι δεν πατά κατά λάθος το κουμπί
+    // που πατήθηκε τελευταίο.
+    else if (e.key === ' ' && !typingIn(e.target)) { e.preventDefault(); togglePlay(); }
+    else if (e.key === 'Escape') {
+      closeShapes(); setSettingsOpen(false); closeEditor(); setAboutOpen(false); setMaterialGrid(false);
+      if (panelObj) closeObjPanel();
+      if (jointPanel) closeJointPanel();
+      if (!$('examplesModal').hidden) $('examplesModal').hidden = true;
+    } else if (!mod && !e.altKey && !typingIn(e.target) && (e.key === 'r' || e.key === 'R' || e.key === 'ρ' || e.key === 'Ρ')) {
+      if (state.sim !== 'edit') resetWorld();
+    }
   });
   window.addEventListener('resize', resize);
   // Αν αλλάξει το ύψος της παλέτας, το έδαφος μετακινείται ώστε να μένει πάντα ορατό.
@@ -4221,6 +5672,65 @@ function wireUi() {
     ro.observe(document.querySelector('.palette'));
     ro.observe(document.querySelector('.tools'));
   }
+}
+
+// Έτοιμα πειράματα
+//
+// Ένα ράφι με οκτώ έτοιμες σκηνές, για να μη χρειάζεται να ξεκινά κανείς από άδειο φύλλο.
+// Ανοίγει από τη Σκηνή. Ένα πείραμα ανοίγει στην τάξη που έχει διαλέξει ο χρήστης, η
+// κάμερα το χωρά στην οθόνη, και η Αναίρεση φέρνει πίσω ό,τι υπήρχε πριν.
+
+function openExamples() {
+  const grid = $('examplesGrid');
+  grid.innerHTML = '';
+  for (const ex of EXAMPLES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.innerHTML = `<svg viewBox="0 0 48 48" aria-hidden="true">${ex.icon}</svg>`;
+    const title = document.createElement('b');
+    title.textContent = t(`ex_${ex.id}`);
+    const desc = document.createElement('span');
+    desc.textContent = t(`ex_${ex.id}_desc`);
+    b.append(title, desc);
+    b.addEventListener('click', () => {
+      $('examplesModal').hidden = true;
+      if (hasWork()) askConfirm('exampleQuestion', 'loadConfirm', () => loadExample(ex));
+      else loadExample(ex);
+    });
+    grid.append(b);
+  }
+  $('examplesModal').hidden = false;
+  grid.querySelector('button').focus();
+}
+
+function loadExample(ex) {
+  $('examplesModal').hidden = true;
+  const data = JSON.parse(JSON.stringify(ex.scene));
+  data.level = state.level;
+  if (!sceneSwap(data)) return;
+  fitViewToContent();
+}
+
+// Η κάμερα χωρά όλα τα σώματα, με λίγο περιθώριο, και κοιτά από το δάπεδο και πάνω.
+function fitViewToContent() {
+  let x0 = Infinity, x1 = -Infinity, top = 0;
+  for (const o of objects) {
+    // Τα υγρά μετρούν από τη λεκάνη τους, όχι από το σχήμα από όπου χύθηκαν.
+    if (isLiquid(o)) continue;
+    const p = o.body.translation(), r = o.spec.radius;
+    x0 = Math.min(x0, p.x - r);
+    x1 = Math.max(x1, p.x + r);
+    top = Math.min(top, p.y - r);
+  }
+  if (!Number.isFinite(x0)) return;
+  const needW = (x1 - x0) * 1.2;
+  const usable = Math.max(state.floorPx - (state.W <= 760 ? 150 : 90), 100);
+  const needH = (-top + 0.6) * (state.W / usable);
+  setViewWidth(Math.min(Math.max(needW, needH, WORLD_MIN_M), WORLD_MAX_M));
+  state.camX = (x0 + x1) / 2;
+  state.viewY = 0;
+  clampCamera();
+  scaleChanged();
 }
 
 // Αποθήκευση σκηνών
@@ -4247,17 +5757,19 @@ function sceneData() {
   // Τα υγρά πρέπει να έχουν χυθεί για τη σκηνή όπως είναι τώρα.
   if (physics) syncLiquids();
   const index = new Map(objects.map((o, i) => [o, i]));
-  const g = GRAVITIES.find((x) => x.custom), gr = GROUNDS.find((x) => x.custom);
+  const a = recA(), tw = state.twin;
   return {
     app: 'Physketch',
     format: SCENE_FORMAT,
     level: state.level,
     world: {
-      gravityId: state.gravityId, gravityCustom: { g: g.g, angle: g.angle || 0 },
-      airId: state.airId, wind: state.wind, timeScale: state.timeScale,
-      groundId: state.groundId, groundCustom: { friction: gr.friction, rolling: gr.rolling },
+      gravityId: a.gravityId, gravityCustom: { ...a.gravityCustom },
+      airId: a.airId, wind: a.wind, timeScale: state.timeScale, losses: a.losses === false ? false : undefined,
+      groundId: a.groundId, groundCustom: { ...a.groundCustom },
       walls: state.walls, viewW: state.viewW, camX: state.camX, viewY: state.viewY,
       stopwatch: state.stopwatch, energy: state.energy,
+      predictions: state.predictions.length ? state.predictions.map((s) => ({ pts: s.pts, dot: s.dot || undefined })) : undefined,
+      twin: tw ? { x: tw.x, dx: tw.dx, viewW0: tw.viewW0, camX0: tw.camX0, viewY0: tw.viewY0, world: recB(), base: tw.base || undefined } : undefined,
     },
     objects: objects.map((o) => {
       const item = { spec: o.restShape ? { ...o.spec, ...o.restShape } : o.spec, home: o.home };
@@ -4323,22 +5835,11 @@ function syncWorldSliders() {
   $('groundRolling').value = logToValue(gr.rolling, ROLLING_MIN, ROLLING_MAX);
 }
 
-function loadScene(data) {
-  const bad = checkScene(data);
-  if (bad) { toast(bad); return false; }
-  setSim('edit');
-  if (LEVELS.includes(data.level)) setLevel(data.level);
-  if (panelObj) closeObjPanel();
-  if (jointPanel) closeJointPanel();
-  physics.grab = null;
-  state.selected = null;
-  for (const j of [...joints]) detachJoint(j);
-  for (const o of [...objects]) detachObject(o);
-  undoStack.length = 0;
-  redoStack.length = 0;
-
-  // Ο κόσμος.
-  const w = data.world || {};
+// Ο κόσμος μιας σκηνής: βαρύτητα, αέρας, δάπεδο, τοίχοι, προβλέψεις, Δίδυμος κόσμος,
+// όργανα και κάμερα.
+function applyWorldData(w) {
+  state.worldEdit = 'A';
+  state.twin = null;
   const g = GRAVITIES.find((x) => x.custom), gr = GROUNDS.find((x) => x.custom);
   if (w.gravityCustom && isNum(w.gravityCustom.g)) {
     g.g = Math.min(Math.max(w.gravityCustom.g, 0), GRAVITY_MAX);
@@ -4351,20 +5852,56 @@ function loadScene(data) {
   state.gravityId = GRAVITIES.some((x) => x.id === w.gravityId) ? w.gravityId : 'gEarth';
   state.airId = AIRS.some((x) => x.id === w.airId) ? w.airId : 'airNormal';
   state.wind = isNum(w.wind) ? Math.min(Math.max(w.wind, -WIND_MAX), WIND_MAX) : 0;
+  state.losses = w.losses !== false;
   state.timeScale = isNum(w.timeScale) ? Math.min(Math.max(w.timeScale, TIME_MIN), TIME_MAX) : 1;
-  setGround(GROUNDS.some((x) => x.id === w.groundId) ? w.groundId : 'groundWood');
+  state.groundId = GROUNDS.some((x) => x.id === w.groundId) ? w.groundId : 'groundWood';
   state.walls = w.walls && isNum(w.walls.x0) && isNum(w.walls.x1) && w.walls.x1 > w.walls.x0 ? { x0: w.walls.x0, x1: w.walls.x1 } : null;
+  state.predictions = Array.isArray(w.predictions)
+    ? w.predictions.filter((s) => s && isPoly(s.pts)).slice(0, 200).map((s) => ({ pts: s.pts, dot: s.dot === true || s.pts.length === 1 }))
+    : [];
+  const tw = w.twin;
+  const opt = (v) => (isNum(v) ? v : undefined);
+  state.twin = tw && isNum(tw.x) && isNum(tw.dx)
+    ? {
+      x: tw.x, dx: tw.dx, viewW0: opt(tw.viewW0), camX0: opt(tw.camX0), viewY0: opt(tw.viewY0),
+      world: checkRec(tw.world) || checkRec(worldRec()), base: checkBase(tw.base),
+    }
+    : null;
+  // Με Δίδυμο κόσμο δεν υπάρχουν τοίχοι, γιατί δεν χωρούν δύο κόσμοι ανάμεσά τους.
+  if (state.twin) state.walls = null;
+  state.twinVarCount = null;
   physics.setBounds(state.walls);
   setInstrument('stopwatch', w.stopwatch === true);
   setInstrument('energy', w.energy === true);
   applyWorldSettings();
   updateWorldUi();
+  updateGroundUi();
   syncWorldSliders();
   if (isNum(w.viewW)) setViewWidth(Math.min(Math.max(w.viewW, WORLD_MIN_M), WORLD_MAX_M));
   if (isNum(w.camX)) state.camX = w.camX;
   if (isNum(w.viewY)) state.viewY = w.viewY;
   clampCamera();
   scaleChanged();
+  worldMark = worldSnap();
+}
+
+// Με keep = true η αναίρεση μένει, γιατί η αλλαγή της σκηνής καταγράφεται κι αυτή.
+function loadScene(data, keep = false) {
+  const bad = checkScene(data);
+  if (bad) { toast(bad); return false; }
+  setSim('edit');
+  if (LEVELS.includes(data.level)) setLevel(data.level);
+  if (panelObj) closeObjPanel();
+  if (jointPanel) closeJointPanel();
+  physics.grab = null;
+  state.selected = null;
+  for (const j of [...joints]) detachJoint(j);
+  for (const o of [...objects]) detachObject(o);
+  if (!keep) {
+    undoStack.length = 0;
+    redoStack.length = 0;
+  }
+  applyWorldData(data.world || {});
 
   // Τα σώματα, με τα αναγνωριστικά τους, και οι συνδέσεις τους.
   let maxId = 0;
@@ -4399,6 +5936,10 @@ function loadScene(data) {
     attachJoint(j);
   }
 
+  // Μια σκηνή με Δίδυμο κόσμο χωρίς εικόνα της αρχής παίρνει για αρχή τον Α όπως είναι.
+  syncTwinSides();
+  if (state.twin && !state.twin.base) state.twin.base = liveBase();
+
   // Τα υγρά ξαναβρίσκουν το πού είχαν κατακαθίσει.
   pourSig = liquidSig();
   for (const o of made) {
@@ -4413,6 +5954,7 @@ function loadScene(data) {
   physics.gearLinks.clear();
   physics.gearAngle = new WeakMap();
   updateUi();
+  updateWorldUi();
   return true;
 }
 
@@ -4443,25 +5985,415 @@ async function saveSceneFile() {
   toast('sceneSaved');
 }
 
-// Πριν ανοίξει μια σκηνή στη θέση όσων υπάρχουν, ζητείται επιβεβαίωση.
-let pendingScene = null;
-function offerScene(data) {
-  if (!objects.length) { if (loadScene(data)) toast('sceneOpened'); return; }
-  pendingScene = data;
-  $('loadModal').hidden = false;
-  $('loadCancel').focus();
+// Πλέγμα υλικών στο κινητό. Η παλέτα δείχνει μόνο την κηρομπογιά που διαλέχτηκε, και
+// ένα κουμπί ανοίγει όλες σε πλέγμα. Μια επιλογή ή ένα πάτημα έξω το κλείνει.
+function setMaterialGrid(open) {
+  document.querySelector('.palette').classList.toggle('grid-open', open);
+  $('matGridBtn').setAttribute('aria-expanded', String(open));
 }
 
-function openSceneFile(file) {
+// Το βρήκα ή Έγινε αλλιώς. Μετά από μια δοκιμή με πρόβλεψη το παιδί λέει αν έγινε ό,τι
+// περίμενε. Η απάντηση γράφεται σε ένα ημερολόγιο στη συσκευή, για τον εκπαιδευτικό,
+// με την ημερομηνία, την τάξη και, με Δίδυμο κόσμο, τη μεταβλητή που διάλεξε το παιδί.
+const reflect = { armed: false };
+const LOG_KEY = 'physketch.log';
+
+function showReflect() {
+  reflect.armed = false;
+  if (!state.predictions.length) return;
+  $('reflectBar').hidden = false;
+}
+
+function hideReflect() {
+  $('reflectBar').hidden = true;
+}
+
+function readLog() {
+  try {
+    const v = JSON.parse(localStorage.getItem(LOG_KEY) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+
+function answerReflect(found) {
+  hideReflect();
+  const log = readLog();
+  log.push({ t: new Date().toISOString(), level: state.level, found, twin: !!state.twin });
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(log.slice(-500))); } catch (e) { /* χωρίς χώρο δεν γράφεται */ }
+  toast(found ? 'reflectFoundToast' : 'reflectOtherToast');
+  updateLogUi();
+}
+
+function updateLogUi() {
+  const log = readLog();
+  const yes = log.filter((e) => e.found).length;
+  $('logSummary').textContent = !log.length ? t('logEmpty')
+    : t(log.length === 1 ? (yes ? 'logSummaryOneYes' : 'logSummaryOneNo') : 'logSummary', { n: log.length, y: yes, no: log.length - yes });
+  $('logCopy').disabled = !log.length;
+  $('logClear').disabled = !log.length;
+}
+
+// Ο πίνακας του ημερολογίου, με στήλες χωρισμένες με tab, για επικόλληση σε υπολογιστικό φύλλο.
+async function copyLog() {
+  const names = { small: 'levelSmall', middle: 'levelMiddle', big: 'levelBig' };
+  const locale = lang() === 'el' ? 'el-GR' : 'en-GB';
+  const rows = [t('logHead')];
+  for (const e of readLog()) {
+    const d = new Date(e.t);
+    rows.push([
+      d.toLocaleDateString(locale), d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
+      t(names[e.level] || 'levelBig'), t(e.found ? 'reflectYes' : 'reflectNo'),
+      t(e.twin ? 'yes' : 'no'),
+    ].join('\t'));
+  }
+  const txt = rows.join('\n');
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast('logCopied');
+  } catch (err) {
+    window.prompt(t('logCopy'), txt);
+  }
+}
+
+// Πίνακας μετρήσεων, για την Ε΄ και ΣΤ΄. Κάθε μισό δευτερόλεπτο του κόσμου γράφεται μια
+// γραμμή, σε δύο καρτέλες. Η Κίνηση έχει τον χρόνο, την απόσταση από το σημείο όπου ήταν
+// το σώμα στην Έναρξη, το ύψος από το δάπεδο και την ταχύτητα, με ένα γραμμικό διάγραμμα
+// για μία από τις τρεις, όπως τα διαγράμματα των μαθηματικών της τάξης. Η Ενέργεια έχει
+// τη δυναμική ενέργεια από το δάπεδο, την κινητική και τις απώλειες του σώματος, δηλαδή
+// τη θερμότητα και την παραμόρφωση, με τις τρεις γραμμές στο ίδιο διάγραμμα, στα χρώματα
+// των ράβδων ενέργειας, ώστε να φαίνεται πώς η μία μορφή γίνεται άλλη. Οι τιμές είναι οι
+// ίδιες με του παραθύρου ενέργειας του σώματος. Ο πίνακας της καρτέλας αντιγράφεται για
+// ένα υπολογιστικό φύλλο.
+const MEASURE_DT = 0.5;
+const MEASURE_ROWS = 40;
+const MEASURE_TABLES = {
+  motion: { cols: ['t', 'd', 'h', 'v'], chart: ['d', 'h', 'v'] },
+  energy: { cols: ['t', 'U', 'K', 'L'], chart: null },
+};
+// Η μηχανική ενέργεια, δυναμική και κινητική μαζί, είναι μια διακεκομμένη σκούρα γραμμή.
+// Μένει ίσια όσο δεν υπάρχουν απώλειες, οπότε η διατήρηση της ενέργειας φαίνεται με μια
+// ματιά, ακόμη κι όταν η δυναμική είναι πολύ μεγαλύτερη από την κινητική.
+const MEASURE_COLORS = { U: '#2f63b0', K: '#e0703a', L: '#c0392b', M: '#3a3227' };
+const MEASURE_ENERGY = ['U', 'K', 'L', 'M'];
+const measureUnit = (k) => ({ t: 's', d: 'm', h: 'm', v: 'm/s' }[k] || 'J');
+const measureLabel = (k) => t({ U: 'energyU', K: 'energyK', L: 'energyLosses', M: 'energyMech' }[k] || `measure_${k}`);
+let measures = new WeakMap();
+const measureCards = new Map();
+
+function recordMeasures() {
+  if (!isBig()) return;
+  for (const o of objects) {
+    if (!o.spec.showMeasure || o.spec.fixed || isLiquid(o) || !o.body) continue;
+    let m = measures.get(o);
+    const c = o.body.worldCom();
+    const e = bodyEnergyNow(o);
+    if (!m) { m = { x0: c.x, y0: c.y, rows: [], next: 0, M0: e.U + e.K }; measures.set(o, m); }
+    if (m.rows.length >= MEASURE_ROWS || simTime + 1e-9 < m.next) continue;
+    const v = o.body.linvel();
+    // Οι απώλειες είναι όση μηχανική ενέργεια έχασε το σώμα από την Έναρξη. Πριν μετρούσαν
+    // μόνο τη θερμότητα της τριβής και την παραμόρφωση, και ένα ξύλο που έπεφτε και
+    // σταματούσε στο δάπεδο έχανε 1.400 J ενώ οι απώλειες έμεναν 0, γιατί η ενέργεια του
+    // χτυπήματος πηγαίνει στο δάπεδο, σε ήχο και σε θερμότητα που δεν μετριέται χωριστά.
+    // Όπως στις ράβδους, μια δυναμική ή κινητική σχεδόν μηδέν γράφεται 0.
+    const lim = snapLimits([o]);
+    const U = e.U < lim.u ? 0 : e.U, K = e.K < lim.k ? 0 : e.K;
+    m.rows.push({
+      t: m.next, d: Math.hypot(c.x - m.x0, c.y - m.y0), h: Math.max(0, liftOf(o)), v: Math.hypot(v.x, v.y),
+      U, K, L: Math.max(0, m.M0 - U - K, e.D + e.Q), M: U + K,
+    });
+    m.next += MEASURE_DT;
+  }
+}
+
+const numText = (x, d) => x.toLocaleString(lang() === 'el' ? 'el-GR' : 'en-GB', { minimumFractionDigits: d, maximumFractionDigits: d });
+
+// Πόσα δεκαδικά: ο χρόνος και η ταχύτητα ένα, οι αποστάσεις δύο, οι ενέργειες όσα
+// χρειάζονται για τη μεγαλύτερη τιμή του πίνακα, ώστε να μη γράφονται άσκοπα ψηφία.
+function measureDecimals(k, rows) {
+  if (k === 't' || k === 'v') return 1;
+  if (k === 'd' || k === 'h') return 2;
+  const max = Math.max(0, ...rows.map((r) => Math.max(Math.abs(r.U), r.K, r.L)));
+  return max >= 100 ? 0 : max >= 10 ? 1 : 2;
+}
+
+function makeMeasureCard(o) {
+  const el = document.createElement('section');
+  el.className = 'instrument measure';
+  el.innerHTML = `<div class="instrument-head"><span class="instrument-title"></span><span class="energy-dot"></span><span class="energy-who"></span><button type="button" class="win-close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="measure-tabs" role="tablist"></div>
+    <div class="measure-chips"></div>
+    <svg class="measure-chart" viewBox="0 0 270 144" role="img"></svg>
+    <div class="measure-table-wrap"><table class="measure-table"><thead><tr></tr></thead><tbody></tbody></table></div>
+    <div class="measure-foot"><button type="button" class="help-toggle measure-help" aria-expanded="false">?</button><button type="button" class="measure-copy"></button></div>
+    <p class="help measure-empty"></p>`;
+  el.dataset.win = `measure${o.spec.id}`;
+  el.dataset.table = 'motion';
+  el.dataset.show = 'd';
+  el.querySelector('.win-close').addEventListener('click', () => {
+    o.spec.showMeasure = false;
+    if (panelObj === o) renderObjPanel();
+  });
+  el.querySelector('.measure-copy').addEventListener('click', () => copyMeasures(o, el.dataset.table));
+  // Η εξήγηση της ενέργειας ανοίγει με το ?, όπως στις ρυθμίσεις, ώστε το παράθυρο να μένει μικρό.
+  el.querySelector('.measure-help').addEventListener('click', () => {
+    el.dataset.help = el.dataset.help === '1' ? '' : '1';
+    el.dataset.key = '';
+    renderMeasureCard(el, o);
+  });
+  $('instruments').appendChild(el);
+  makeDraggable(el);
+  requestAnimationFrame(() => {
+    if (!el.isConnected || el.classList.contains('floating')) return;
+    const spot = freeSpot(el);
+    placeWindow(el, spot.x, spot.y);
+  });
+  return el;
+}
+
+function layoutMeasureCards() {
+  const want = isBig() ? objects.filter((o) => o.spec.showMeasure && !o.spec.fixed && !isLiquid(o)) : [];
+  for (const [o, el] of measureCards) {
+    if (want.includes(o)) continue;
+    el.remove();
+    measureCards.delete(o);
+  }
+  for (const o of want) {
+    let el = measureCards.get(o);
+    if (!el) { el = makeMeasureCard(o); measureCards.set(o, el); }
+    renderMeasureCard(el, o);
+  }
+}
+
+function renderMeasureCard(el, o) {
+  const m = measures.get(o);
+  const rows = m ? m.rows : [];
+  const table = el.dataset.table;
+  const key = `${rows.length}|${table}|${el.dataset.show}|${lang()}|${o.spec.mat.color}`;
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  el.querySelector('.instrument-title').textContent = t('measureTitle');
+  el.querySelector('.energy-dot').style.background = o.spec.mat.color;
+  el.querySelector('.energy-who').textContent = energyName(o);
+  el.querySelector('.win-close').setAttribute('aria-label', t('close'));
+  el.querySelector('.measure-copy').textContent = t('measureCopy');
+  el.querySelector('.measure-copy').disabled = !rows.length;
+  // Οι δύο καρτέλες, Κίνηση και Ενέργεια.
+  const tabs = el.querySelector('.measure-tabs');
+  tabs.innerHTML = '';
+  for (const tb of Object.keys(MEASURE_TABLES)) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(tb === table));
+    b.textContent = t(tb === 'motion' ? 'measureTabMotion' : 'measureTabEnergy');
+    b.addEventListener('click', () => { el.dataset.table = tb; renderMeasureCard(el, o); });
+    tabs.append(b);
+  }
+  // Στην Κίνηση, ποια ποσότητα δείχνει το διάγραμμα. Στην Ενέργεια, το υπόμνημα των χρωμάτων.
+  const chips = el.querySelector('.measure-chips');
+  chips.innerHTML = '';
+  const def = MEASURE_TABLES[table];
+  if (def.chart) {
+    chips.setAttribute('role', 'radiogroup');
+    for (const k of def.chart) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(el.dataset.show === k));
+      b.textContent = measureLabel(k);
+      b.addEventListener('click', () => { el.dataset.show = k; renderMeasureCard(el, o); });
+      chips.append(b);
+    }
+  } else {
+    chips.removeAttribute('role');
+    for (const k of MEASURE_ENERGY) {
+      const sp = document.createElement('span');
+      sp.className = 'measure-key';
+      const dot = document.createElement('i');
+      if (k === 'M') { dot.className = 'dash'; dot.style.borderColor = MEASURE_COLORS[k]; } else dot.style.background = MEASURE_COLORS[k];
+      sp.append(dot, measureLabel(k));
+      chips.append(sp);
+    }
+  }
+  // Ο πίνακας, με τις μονάδες κάτω από τον τίτλο κάθε στήλης.
+  const head = el.querySelector('thead tr');
+  head.innerHTML = '';
+  for (const k of def.cols) {
+    const th = document.createElement('th');
+    th.append(measureLabel(k));
+    const sm = document.createElement('small');
+    sm.textContent = measureUnit(k);
+    th.append(sm);
+    head.append(th);
+  }
+  const dec = Object.fromEntries(def.cols.map((k) => [k, measureDecimals(k, rows)]));
+  const body = el.querySelector('tbody');
+  body.innerHTML = '';
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    for (const k of def.cols) {
+      const td = document.createElement('td');
+      td.textContent = numText(r[k], dec[k]);
+      tr.append(td);
+    }
+    body.append(tr);
+  }
+  const wrap = el.querySelector('.measure-table-wrap');
+  wrap.scrollTop = wrap.scrollHeight;
+  const note = el.querySelector('.measure-empty');
+  const helpOpen = el.dataset.help === '1' && table === 'energy';
+  const hb = el.querySelector('.measure-help');
+  hb.hidden = table !== 'energy';
+  hb.setAttribute('aria-expanded', String(helpOpen));
+  hb.setAttribute('aria-label', t('helpShow'));
+  hb.title = t('helpShow');
+  hb.classList.toggle('on', helpOpen);
+  note.textContent = [!rows.length ? t('measureEmpty') : rows.length >= MEASURE_ROWS ? t('measureFull') : '', helpOpen ? t('measureEnergyHelp') : ''].filter(Boolean).join(' ');
+  note.hidden = !note.textContent;
+  const series = def.chart ? [{ k: el.dataset.show, color: '#d2602a' }] : MEASURE_ENERGY.map((k) => ({ k, color: MEASURE_COLORS[k], dash: k === 'M' }));
+  const title = def.chart ? `${measureLabel(el.dataset.show)}, ${measureUnit(el.dataset.show)}` : `${t('measureTabEnergy')}, J`;
+  drawMeasureChart(el.querySelector('.measure-chart'), rows, series, title);
+}
+
+// Γραμμικό διάγραμμα: ο χρόνος στον οριζόντιο άξονα, οι ποσότητες στον κατακόρυφο, με
+// στρογγυλές υποδιαιρέσεις και τελείες στις μετρήσεις.
+function drawMeasureChart(svg, rows, series, title) {
+  const W = 270, Hh = 144, L = 36, R = 8, T = 24, B = 30;
+  const ns = 'http://www.w3.org/2000/svg';
+  svg.innerHTML = '';
+  const add = (tag, attrs, text) => {
+    const n = document.createElementNS(ns, tag);
+    for (const [a, v] of Object.entries(attrs)) n.setAttribute(a, v);
+    if (text !== undefined) n.textContent = text;
+    svg.append(n);
+    return n;
+  };
+  const tMax = Math.max(5, Math.ceil(((rows.length ? rows[rows.length - 1].t : 0) + 1e-9) / 5) * 5);
+  const vMax0 = Math.max(0, ...rows.flatMap((r) => series.map((sr) => r[sr.k])).filter(Number.isFinite));
+  const step = vMax0 > 0 ? niceStep(vMax0 / 4) : 1;
+  const vMax = Math.max(step * Math.ceil(vMax0 / step - 1e-9), step);
+  const x = (tv) => L + ((W - L - R) * tv) / tMax;
+  const y = (v) => Hh - B - ((Hh - B - T) * Math.max(0, v)) / vMax;
+  const dec = step < 1 ? (step < 0.1 ? 2 : 1) : 0;
+  for (let v = 0; v <= vMax + 1e-9; v += step) {
+    add('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: v ? 'grid' : 'axis' });
+    add('text', { x: L - 4, y: y(v) + 3, 'text-anchor': 'end' }, numText(v, dec));
+  }
+  for (let tv = 0; tv <= tMax + 1e-9; tv += tMax / 5) {
+    add('text', { x: x(tv), y: Hh - B + 12, 'text-anchor': 'middle' }, numText(tv, 0));
+  }
+  add('line', { x1: L, x2: L, y1: T, y2: Hh - B, class: 'axis' });
+  // Οι τίτλοι των αξόνων, κάτω από τους αριθμούς του χρόνου και πάνω από τον κατακόρυφο άξονα.
+  add('text', { x: (L + W - R) / 2, y: Hh - 3, 'text-anchor': 'middle' }, `${t('measure_t')}, s`);
+  add('text', { x: 2, y: 10 }, title);
+  for (const sr of series) {
+    const pts = rows.filter((r) => Number.isFinite(r[sr.k]));
+    if (pts.length > 1) {
+      const attrs = { points: pts.map((r) => `${x(r.t)},${y(r[sr.k])}`).join(' '), class: 'line', stroke: sr.color };
+      if (sr.dash) attrs['stroke-dasharray'] = '6 4';
+      add('polyline', attrs);
+    }
+    // Η διακεκομμένη γραμμή δεν έχει τελείες, ώστε να ξεχωρίζει από τις μετρήσεις.
+    if (!sr.dash) for (const r of pts) add('circle', { cx: x(r.t), cy: y(r[sr.k]), r: 2.6, fill: sr.color });
+  }
+  svg.setAttribute('aria-label', t('measureChartLabel', { q: title }));
+}
+
+async function copyMeasures(o, table = 'motion') {
+  const m = measures.get(o);
+  if (!m || !m.rows.length) return;
+  const cols = MEASURE_TABLES[table].cols;
+  const dec = Object.fromEntries(cols.map((k) => [k, measureDecimals(k, m.rows)]));
+  const head = cols.map((k) => `${measureLabel(k)}, ${measureUnit(k)}`).join('\t');
+  const txt = [head, ...m.rows.map((r) => cols.map((k) => numText(r[k], dec[k])).join('\t'))].join('\n');
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast('measureCopied');
+  } catch (err) {
+    window.prompt(t('measureCopy'), txt);
+  }
+}
+
+// Επιβεβαίωση πριν από ό,τι σβήνει τη δουλειά του παιδιού ή αλλάζει την τάξη. Ένα
+// παράθυρο για όλα, με το κείμενο και το κουμπί της κάθε περίπτωσης.
+let confirmYes = null;
+function askConfirm(textKey, okKey, onYes, { vars, danger = true } = {}) {
+  confirmYes = onYes;
+  $('confirmText').textContent = t(textKey, vars);
+  $('confirmOk').textContent = t(okKey, vars);
+  $('confirmOk').classList.toggle('danger', danger);
+  $('confirmModal').hidden = false;
+  $('confirmCancel').focus();
+}
+
+const hasWork = () => objects.length > 0 || state.predictions.length > 0;
+
+// Καθαρισμός: φεύγουν τα σώματα, οι συνδέσεις και οι προβλέψεις, ενώ ο κόσμος μένει.
+function clearSheet() {
+  // Η σειρά αφαίρεσης κρατιέται, ώστε η αναίρεση να τα ξαναβάζει στη σωστή θέση.
+  const items = [...objects].reverse().map((o) => detachObject(o)).filter(Boolean);
+  for (const s of [...state.predictions].reverse()) items.push(removePrediction(s));
+  if (items.length) record({ type: 'remove', items });
+}
+
+// Νέα σκηνή: άδειο φύλλο και ο κόσμος όπως στην αρχή, με αναίρεση.
+function newScene() {
+  const data = { app: 'Physketch', format: SCENE_FORMAT, level: state.level, objects: [], joints: [], world: { viewW: WORLD_WIDTH_M, camX: 0, viewY: 0 } };
+  if (sceneSwap(data)) toast('sceneNewDone');
+}
+
+// Μια εικόνα του φύλλου, με τα σώματα, τις προβλέψεις και τα ίχνη, για τον φάκελο του
+// μαθητή ή για μια παρουσίαση. Στον φυλλομετρητή κατεβαίνει ως PNG, στο Android ανοίγει
+// το μενού κοινοποίησης, και στο πρόγραμμα των Windows αντιγράφεται για επικόλληση.
+async function saveSceneImage() {
+  const d = new Date();
+  const two = (n) => String(n).padStart(2, '0');
+  const name = `physketch-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}.png`;
+  draw();
+  const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+  if (!blob) { toast('imageFailed'); return; }
+  if (inApp()) {
+    try {
+      const done = await saveBlob(name, blob);
+      if (done === true) { toast('imageSaved'); return; }
+      if (done === false) return;
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      toast('imageCopied');
+    } catch (err) {
+      console.error(err);
+      toast('imageFailed');
+    }
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast('imageSaved');
+}
+
+// Πριν ανοίξει μια σκηνή στη θέση όσων υπάρχουν, ζητείται επιβεβαίωση, εκτός αν
+// δόθηκε ήδη, όπως πριν από την επιλογή αρχείου. Το άνοιγμα αναιρείται.
+function offerScene(data, asked = false) {
+  const open = () => { if (sceneSwap(data)) toast('sceneOpened'); };
+  if (asked || !hasWork()) open();
+  else askConfirm('loadQuestion', 'loadConfirm', open);
+}
+
+function openSceneFile(file, asked = false) {
   if (!file) return;
   if (file.size > 20e6) { toast('sceneBad'); return; }
-  file.text().then(openSceneText).catch(() => toast('sceneBad'));
+  file.text().then((txt) => openSceneText(txt, asked)).catch(() => toast('sceneBad'));
 }
 
-function openSceneText(txt) {
+function openSceneText(txt, asked = false) {
   let data = null;
   try { data = JSON.parse(txt); } catch (e) { toast('sceneBad'); return; }
-  offerScene(data);
+  offerScene(data, asked);
 }
 
 // Ένα αρχείο .physk που άνοιξε με διπλό κλικ, όταν ξεκίνησε το πρόγραμμα.
@@ -4510,6 +6442,42 @@ async function sceneFromHash() {
     bytes = new Uint8Array(await new Response(stream).arrayBuffer());
   }
   return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+// Βιβλιογραφική αναφορά κατά APA 7, για λογισμικό: συγγραφέας, έτος, τίτλος με πλάγια,
+// έκδοση, περιγραφή σε αγκύλες, εκδότης και διεύθυνση. Υπάρχει στα ελληνικά και στα
+// αγγλικά, και η έκδοση έρχεται από το APP_VERSION. Η APA 7 θέλει μία διεύθυνση στην
+// αναφορά, οπότε η αναφορά δείχνει τον κώδικα στο GitHub και ο ιστότοπος στο sch.gr
+// φαίνεται σε δική του γραμμή από κάτω.
+function citation(lang) {
+  const v = APP_VERSION;
+  const parts = lang === 'el'
+    ? ['Λαφαζάνης, Ι.-Σ.', `Έκδοση ${v}`, 'Λογισμικό υπολογιστή']
+    : ['Lafazanis, I.-S.', `Version ${v}`, 'Computer software'];
+  const tail = `(${parts[1]}) [${parts[2]}]. GitHub. ${APP_REPO}`;
+  return {
+    html: `${parts[0]} (${APP_YEAR}). <i>PhySketch Lab</i> ${tail}`,
+    text: `${parts[0]} (${APP_YEAR}). PhySketch Lab ${tail}`,
+  };
+}
+
+// Η αναφορά αντιγράφεται και ως μορφοποιημένο κείμενο, ώστε ο τίτλος να μείνει πλάγιος
+// όταν επικολληθεί σε έναν επεξεργαστή κειμένου.
+async function copyCitation(lang) {
+  const c = citation(lang);
+  try {
+    if (window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([c.html], { type: 'text/html' }),
+        'text/plain': new Blob([c.text], { type: 'text/plain' }),
+      })]);
+    } else {
+      await navigator.clipboard.writeText(c.text);
+    }
+    toast('citeCopied');
+  } catch (e) {
+    window.prompt(t('citePrompt'), c.text);
+  }
 }
 
 async function copySceneLink() {
@@ -4561,6 +6529,7 @@ async function restoreScene() {
     } catch (e) { /* μια χαλασμένη αποθήκευση αγνοείται */ }
   }
   lastAuto = sceneText();
+  worldMark = worldSnap();
   setInterval(autoSave, 1500);
   window.addEventListener('pagehide', autoSave);
   window.addEventListener('hashchange', () => openHashScene(true));
@@ -4572,6 +6541,7 @@ async function restoreScene() {
 function setLevel(level) {
   if (!LEVELS.includes(level)) return;
   state.level = level;
+  if (level === 'small') $('settings').dataset.tab = 'general';
   for (const l of LEVELS) document.body.classList.toggle(`level-${l}`, l === level);
   document.querySelectorAll('[data-level]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.level === level)));
   $('levelHelp').textContent = t(`levelHelp_${level}`);
@@ -4583,7 +6553,25 @@ function setLevel(level) {
     if (state.material === CUSTOM.id) state.material = 'wood';
     if (state.liquid === CUSTOM_LIQUID.id) state.liquid = 'water';
     closeEditor();
+    const other = state.twin && (state.worldEdit === 'B' ? state.twin.worldA : state.twin.world);
+    if (other) {
+      if (GRAVITIES.find((g) => g.id === other.gravityId)?.custom) other.gravityId = 'gEarth';
+      if (GROUNDS.find((g) => g.id === other.groundId)?.custom) other.groundId = 'groundWood';
+      applyWorldSettings();
+    }
   }
+  // Στα νήπια δεν υπάρχουν ρυθμίσεις κόσμου, οπότε φαίνεται πάντα ο Α.
+  if (isSmall() && state.worldEdit === 'B') editWorld('A');
+  if (physics) applyWorldSettings();
+  // Τα νήπια έχουν ζυγό με δύο δίσκους και οι άλλες τάξεις ζυγαριά με ένδειξη.
+  const other = isSmall() ? 'scale' : 'balance';
+  if (state.shape === other) {
+    state.shape = isSmall() ? 'balance' : 'scale';
+    const btn = document.querySelector(`[data-shape="${state.shape}"] svg`);
+    if (btn) $('shapesIcon').innerHTML = btn.innerHTML;
+  }
+  // Ό,τι άλλαξε μαζί με την τάξη δεν γίνεται αναίρεση.
+  if (physics) worldMark = worldSnap();
   if (isSmall() && state.join === 'meter') {
     state.join = 'spring';
     $('joinIcon').innerHTML = document.querySelector('[data-join="spring"] svg').innerHTML;
@@ -4597,10 +6585,18 @@ function setLevel(level) {
 }
 
 function wireLevels() {
-  document.querySelectorAll('[data-level]').forEach((b) => b.addEventListener('click', () => setLevel(b.dataset.level)));
+  // Η τάξη αλλάζει από τις Ρυθμίσεις μόνο μετά από επιβεβαίωση, ώστε ένα παιδί να μη
+  // βρεθεί κατά λάθος σε άλλη τάξη.
+  const names = { small: 'levelSmall', middle: 'levelMiddle', big: 'levelBig' };
+  document.querySelectorAll('[data-level]').forEach((b) => b.addEventListener('click', () => {
+    const l = b.dataset.level;
+    if (l === state.level) return;
+    askConfirm('levelChangeQuestion', 'levelChangeConfirm', () => { setLevel(l); setTimeout(offerGuide, 0); }, { vars: { level: t(names[l]) }, danger: false });
+  }));
   document.querySelectorAll('[data-level-pick]').forEach((b) => b.addEventListener('click', () => {
     setLevel(b.dataset.levelPick);
     $('levelModal').hidden = true;
+    offerGuide();
   }));
   let saved = null;
   try { saved = localStorage.getItem('physketch.level'); } catch (e) { /* δεν πειράζει */ }
@@ -4616,6 +6612,7 @@ function wireScene() {
   const btn = $('sceneBtn'), menu = $('sceneMenu');
   btn.addEventListener('click', () => {
     const open = menu.hidden;
+    closeShapes(menu);
     menu.hidden = !open;
     btn.setAttribute('aria-expanded', String(open));
     if (open) {
@@ -4629,19 +6626,35 @@ function wireScene() {
     }
   });
   $('sceneSave').addEventListener('click', () => { closeShapes(); if (physics) saveSceneFile(); });
-  $('sceneOpen').addEventListener('click', () => { closeShapes(); if (physics) $('sceneFile').click(); });
+  $('sceneExamples').addEventListener('click', () => { closeShapes(); openExamples(); });
+  $('sceneImage').addEventListener('click', () => { closeShapes(); if (physics) saveSceneImage(); });
+  $('examplesClose').addEventListener('click', () => { $('examplesModal').hidden = true; });
+  $('examplesModal').addEventListener('click', (e) => { if (e.target === $('examplesModal')) $('examplesModal').hidden = true; });
+  // Η επιβεβαίωση έρχεται πριν από την επιλογή αρχείου, ώστε να μη χρειαστεί δεύτερη.
+  let fileAsked = false;
+  const pickFile = () => { fileAsked = true; $('sceneFile').click(); };
+  $('sceneOpen').addEventListener('click', () => {
+    closeShapes();
+    if (!physics) return;
+    if (hasWork()) askConfirm('openQuestion', 'openConfirm', pickFile);
+    else pickFile();
+  });
   $('sceneFile').addEventListener('change', (e) => {
-    openSceneFile(e.target.files[0]);
+    openSceneFile(e.target.files[0], fileAsked);
+    fileAsked = false;
     e.target.value = '';
   });
-  $('sceneLink').addEventListener('click', () => { closeShapes(); if (physics) copySceneLink(); });
-  $('loadCancel').addEventListener('click', () => { pendingScene = null; $('loadModal').hidden = true; });
-  $('loadConfirm').addEventListener('click', () => {
-    $('loadModal').hidden = true;
-    const data = pendingScene;
-    pendingScene = null;
-    if (data && loadScene(data)) toast('sceneOpened');
+  $('sceneNew').addEventListener('click', () => {
+    closeShapes();
+    if (!physics) return;
+    if (hasWork()) askConfirm('newQuestion', 'newConfirm', newScene);
+    else newScene();
   });
+  $('clearBtn').addEventListener('click', () => {
+    closeShapes();
+    if (hasWork()) askConfirm('clearQuestion', 'clearConfirm', clearSheet);
+  });
+  $('sceneLink').addEventListener('click', () => { closeShapes(); if (physics) copySceneLink(); });
   // Ένα αρχείο .physk που αφήνεται πάνω στο φύλλο ανοίγει κι αυτό.
   canvas.addEventListener('dragover', (e) => { e.preventDefault(); });
   canvas.addEventListener('drop', (e) => {
@@ -4651,8 +6664,61 @@ function wireScene() {
   });
 }
 
+// Ένα κουμπί ? δίπλα στον τίτλο κάθε ρύθμισης που έχει εξήγηση. Ανοίγει και κλείνει την
+// εξήγηση της ενότητας και θυμάται την επιλογή όσο είναι ανοιχτή η εφαρμογή.
+function setupHelpToggles() {
+  for (const sec of document.querySelectorAll('#settings section.setting, #objPanel section.setting, #jointPanel section.setting')) {
+    if (!sec.querySelector('.help:not(.keep)')) continue;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'help-toggle';
+    b.textContent = '?';
+    b.dataset.i18nAria = 'helpShow';
+    b.dataset.i18nTitle = 'helpShow';
+    b.setAttribute('aria-expanded', 'false');
+    b.addEventListener('click', () => {
+      const open = sec.classList.toggle('help-open');
+      b.setAttribute('aria-expanded', String(open));
+    });
+    const top = sec.querySelector(':scope > .setting-top');
+    const label = top ? top.querySelector('label, .setting-label, span') : sec.querySelector(':scope > .setting-label');
+    if (top && label) {
+      // Ο τίτλος και το ? μένουν μαζί, αριστερά, και η τιμή δεξιά.
+      const lead = document.createElement('span');
+      lead.className = 'help-lead';
+      label.replaceWith(lead);
+      lead.append(label, b);
+    } else if (label) {
+      label.after(b);
+    } else {
+      sec.prepend(b);
+    }
+  }
+}
+
+// Η ξενάγηση και ο οδηγός βρίσκονται στο guide.js. Εδώ τους δίνουμε ό,τι χρειάζονται να
+// βλέπουν από την εφαρμογή, χωρίς να αλλάζουν τίποτα μόνοι τους.
+function wireGuide() {
+  initGuide({
+    state, objects, joints,
+    physics: () => physics,
+    panelObj: () => panelObj,
+    objTab: () => objTab,
+    undoCount: () => undoStack.length,
+    lastUndo: () => (undoStack.length ? undoStack[undoStack.length - 1].type : null),
+    setSettingsOpen, setSettingsTab,
+    closeAll: () => {
+      closeShapes(); setSettingsOpen(false); closeEditor(); setAboutOpen(false); setMaterialGrid(false);
+      if (panelObj) closeObjPanel();
+      if (jointPanel) closeJointPanel();
+      $('examplesModal').hidden = true;
+    },
+  });
+}
+
 async function main() {
   initHost();
+  setupHelpToggles();
   buildPalette();
   buildEditor();
   buildGroundChoices();
@@ -4665,6 +6731,7 @@ async function main() {
   buildTicks();
   wireUi();
   wireScene();
+  wireGuide();
   wireLevels();
   resize();
   updateUi();
@@ -4679,6 +6746,8 @@ async function main() {
     physics.setBounds(state.walls);
     $('loading').hidden = true;
     await restoreScene().catch((err) => console.error(err));
+    // Την πρώτη φορά σε κάθε τάξη προτείνεται ξενάγηση, εκτός αν ανοίγει ένας σύνδεσμος σκηνής.
+    if ($('levelModal').hidden && !/^#scene=/.test(location.hash)) offerGuide();
   } catch (err) {
     console.error(err);
     const l = $('loading');

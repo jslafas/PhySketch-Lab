@@ -7,9 +7,10 @@ authors:
   - family-names: "Lafazanis"
     given-names: "Ioannis-Stylianos"
 license: GPL-3.0-or-later
-version: "0.2-alpha"
-date-released: "2026-11-27"
-url: "https://jslafas.sites.sch.gr/physketch/"
+version: "0.3 alpha"
+date-released: "2026-11-30"
+url: "https://github.com/jslafas/PhySketch-Lab"
+repository-code: "https://github.com/jslafas/PhySketch-Lab"
 keywords:
   - physics
   - science education

@@ -38,7 +38,9 @@ html, body {
   cursor: crosshair;
 }
 #sheet.erasing { cursor: cell; }
+#sheet.predicting { cursor: crosshair; }
 #sheet.hand { cursor: grab; }
+#sheet.selecting { cursor: default; }
 #sheet.grabbing { cursor: grabbing; }
 #sheet.over-mark { cursor: pointer; }
 
@@ -88,6 +90,12 @@ svg {
 .about h3 { margin: 16px 0 8px; font-size: 15px; }
 .about .about-author { color: var(--ink-soft); }
 .about .about-version { font-weight: 700; }
+/* Η βιβλιογραφική αναφορά, με κρεμαστή εσοχή όπως στη λίστα αναφορών */
+.about .cite { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; padding: 8px 10px; margin: 0 0 8px; border: 1px solid var(--panel-line); border-radius: 10px; background: var(--paper, #fbf7ee); }
+.about .cite-text { align-self: stretch; margin: 0; padding-left: 1.4em; text-indent: -1.4em; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.about .cite-copy { flex: none; padding: 5px 9px; font-size: 12px; font-weight: 700; color: var(--ink); border: 1px solid var(--panel-line); border-radius: 8px; }
+.about .cite-copy:hover { background: var(--accent-soft); }
+.about .cite-site { font-size: 13px; }
 .about-item { padding: 10px 0; border-top: 1px solid var(--panel-line); }
 .about-item p { margin: 0 0 6px; }
 .about a { color: var(--accent); }
@@ -110,6 +118,8 @@ svg {
   max-height: calc(100dvh - 180px);
   overflow-x: hidden;
   overflow-y: auto;
+  /* Η στήλη και τα μενού της είναι πάνω από τα μηνύματα και τις λίστες του φύλλου. */
+  z-index: 5;
 }
 .tools hr { width: 70%; border: 0; border-top: 1px solid var(--panel-line); margin: 4px auto; }
 .tool {
@@ -127,6 +137,31 @@ svg {
 .tool:not(:disabled):hover { background: #f4ecdd; }
 .tool[aria-pressed="true"] { background: var(--accent-soft); color: #8a3c14; box-shadow: inset 0 0 0 2px var(--accent); }
 .tool-group { position: relative; }
+/* Οι καρτέλες των ρυθμίσεων. Στα νήπια όλες οι λίγες ρυθμίσεις είναι στα Γενικά. */
+.tabs { display: flex; gap: 4px; margin: 0 0 10px; padding: 3px; border-radius: 12px; background: #efe8da; }
+.tabs button { flex: 1; padding: 7px 6px; border-radius: 9px; font-size: 13.5px; font-weight: 700; color: var(--ink-soft); }
+.tabs button[aria-selected="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 3px rgba(58, 50, 39, 0.18); }
+#settings[data-tab="general"] section[data-tab]:not([data-tab="general"]),
+#settings[data-tab="world"] section[data-tab]:not([data-tab="world"]),
+#settings[data-tab="instruments"] section[data-tab]:not([data-tab="instruments"]) { display: none; }
+/* Ο πίνακας του σώματος σε δύο καρτέλες, Ιδιότητες και Παρατήρηση. Ένα υγρό έχει μόνο
+   ιδιότητες, οπότε δεν έχει καρτέλες. */
+#objPanel[data-tab="props"] section[data-otab="watch"],
+#objPanel[data-tab="watch"] section[data-otab="props"] { display: none; }
+.obj-panel.is-liquid .obj-tabs { display: none; }
+/* Η Αναίρεση και η Επανάληψη, δύο μικρά κουμπιά δίπλα δίπλα, με το όνομά τους όταν
+   περνά από πάνω το ποντίκι, για να χωρά όλη η στήλη των εργαλείων στην οθόνη. */
+.tool-row { display: flex; gap: 4px; justify-content: center; }
+.tool.tool-small { width: 40px; padding: 8px 2px; }
+/* Σε οθόνες χαμηλές, όπως ένας φορητός 1280 επί 800, τα εργαλεία γίνονται λίγο πιο
+   κοντά, ώστε να φαίνονται όλα χωρίς κύλιση. */
+@media (min-width: 761px) and (max-height: 900px) {
+  .tools { gap: 2px; padding: 6px; }
+  .tool { padding: 5px 4px 4px; gap: 1px; font-size: 11px; }
+  .tool svg { width: 20px; height: 20px; }
+  .tools hr { margin: 2px auto; }
+  body.level-small .tools .tool { padding: 7px 4px 5px; }
+}
 /* Το μενού είναι fixed, ώστε να μην κόβεται από τη μπάρα εργαλείων που κυλά.
    Η θέση του ορίζεται από τον κώδικα δίπλα στο κουμπί Σχήματα. */
 .popover {
@@ -154,6 +189,17 @@ body:not(.level-small) .only-small { display: none !important; }
 body.level-small .tool { padding: 11px 4px 9px; }
 body.level-small .crayon { width: 62px; padding: 8px 2px 6px; }
 .level-card { max-width: 560px; }
+/* Τα έτοιμα πειράματα */
+.modal-card.examples-card { width: min(680px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); overflow-y: auto; overflow-x: hidden; }
+.examples-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.examples-head p { margin: 0; font-weight: 700; font-size: 17px; }
+.examples-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+.examples-grid button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 6px; border: 1px solid var(--panel-line); border-radius: 14px; background: #fffdf8; text-align: center; }
+.examples-grid button:hover, .examples-grid button:focus-visible { background: var(--accent-soft); }
+.examples-grid svg { width: 48px; height: 48px; fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.examples-grid b { font-size: 14px; }
+.examples-grid span { font-size: 11.5px; line-height: 1.35; color: var(--ink-soft); }
+@media (max-width: 560px) { .examples-grid { grid-template-columns: repeat(2, 1fr); } }
 .level-options { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 14px 0 10px; }
 .level-options button {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
@@ -246,6 +292,21 @@ body.level-small .crayon { width: 62px; padding: 8px 2px 6px; }
 .ticks span:first-child { transform: none; }
 .ticks span:last-child { transform: translateX(-100%); }
 .help { margin: 8px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-soft); }
+/* Οι εξηγήσεις των ρυθμίσεων ανοίγουν με ένα κουμπί ? δίπλα στον τίτλο, ώστε οι πίνακες να
+   δείχνουν πρώτα τα κουμπιά. Όσες λένε κάτι που χρειάζεται πάντα μένουν ανοιχτές. */
+.setting .help:not(.keep) { display: none; }
+.setting.help-open .help:not([hidden]) { display: block; }
+.help-toggle {
+  display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; margin-left: 6px;
+  border: 1.5px solid var(--accent); border-radius: 50%; color: var(--accent);
+  font-size: 12px; font-weight: 700; line-height: 1; vertical-align: middle;
+}
+.help-toggle:hover { background: var(--accent-soft); }
+.setting.help-open .help-toggle { background: var(--accent); color: #fffdf8; }
+.setting-top > .help-lead { display: inline-flex; align-items: center; }
+/* Χωρίς απώλειες ο αέρας, ο άνεμος και το δάπεδο δεν επιδρούν, οπότε φαίνονται αχνά. */
+.settings.lossless .loss-dep { opacity: 0.5; }
+.help.loss-note { color: var(--accent); font-weight: 700; }
 .setting-label { font-weight: 700; font-size: 14px; }
 .setting-top:has(.switch) { align-items: center; }
 
@@ -278,6 +339,10 @@ body.level-small .crayon { width: 62px; padding: 8px 2px 6px; }
 .setting input[type="range"]:disabled { opacity: 0.4; }
 
 .ctrl[aria-expanded="true"] { background: var(--accent-soft); color: #8a3c14; }
+.ctrl[aria-pressed="true"] { background: var(--accent-soft); color: #8a3c14; }
+/* Η Παύση πάνω και κάτω γράφεται σε δύο γραμμές, ώστε η γραμμή των κουμπιών να μη
+   φτάνει ως το όνομα της εφαρμογής ούτε να ξεχειλίζει στο κινητό. */
+#extremeBtn span { white-space: pre-line; line-height: 1.15; text-align: left; }
 
 /* Palette */
 .palette {
@@ -405,6 +470,24 @@ body.level-small .crayon { width: 62px; padding: 8px 2px 6px; }
   transition: opacity 0.4s ease;
 }
 .hint.gone { opacity: 0; }
+/* Το πλαίσιο της κατάστασης, πάνω από το φύλλο και κάτω από τα κουμπιά. */
+body::after { content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 2; border: 0 solid transparent; transition: border-color 0.2s; }
+body.sim-running::after { border: 6px solid rgba(76, 160, 92, 0.55); }
+body.sim-paused::after { border: 6px dashed rgba(224, 170, 40, 0.7); }
+.hint.above {
+  /* Πάνω από τις λίστες του Δίδυμου κόσμου, για όσο φαίνεται το μήνυμα. */
+  z-index: 4;
+  top: 92px;
+  transform: translate(-50%, 0);
+  padding: 8px 16px;
+  font-size: 15px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--panel-line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+@media (max-width: 760px) { .hint.above { top: 128px; max-width: 90vw; font-size: 14px; padding: 6px 12px; } }
 
 /* Modal */
 .modal {
@@ -457,9 +540,10 @@ body.level-small .crayon { width: 62px; padding: 8px 2px 6px; }
   .tool { width: 68px; flex: none; font-size: 10.5px; }
   .popover { left: 8px !important; top: auto !important; bottom: 186px; }
   .controls { top: 66px; right: 8px; }
-  .settings { top: 130px; left: 8px; right: 8px; width: auto; max-height: calc(100dvh - 340px); }
+  .settings { top: 158px; left: 8px; right: 8px; width: auto; max-height: calc(100dvh - 368px); }
   .ctrl { flex-direction: column; gap: 2px; padding: 6px 10px; font-size: 11px; }
   .ctrl.play { min-width: 0; }
+  #extremeBtn span { text-align: center; }
   .brand { top: 8px; left: 8px; }
   .palette { bottom: 8px; gap: 8px; padding: 6px 8px; overflow-x: auto; justify-content: flex-start; }
   .crayons { gap: 2px; }
@@ -472,6 +556,7 @@ body.level-small .crayon { width: 62px; padding: 8px 2px 6px; }
 @media (min-width: 761px) and (max-width: 980px) {
   .ctrl { flex-direction: column; gap: 2px; padding: 6px 10px; font-size: 11px; }
   .ctrl.play { min-width: 0; }
+  #extremeBtn span { text-align: center; }
 }
 
 /* Καρτέλες στερεών και υγρών στην παλέτα */
@@ -498,8 +583,18 @@ body.level-small .crayon { width: 62px; padding: 8px 2px 6px; }
 .ticks span:first-child { left: 0; }
 .ticks span:last-child { left: 100%; }
 
-/* Πιο στενή παλέτα, ώστε να χωρούν όλες οι κηρομπογιές */
-.crayon { width: 52px; font-size: 10.5px; padding: 6px 0 4px; }
+/* Η παλέτα. Κάθε κηρομπογιά είναι όσο φαρδιά χρειάζεται το όνομά της, ώστε τα ονόματα
+   να μην πέφτουν το ένα πάνω στο άλλο, με γράμματα που διαβάζονται από παιδιά. Αν δεν
+   χωρούν όλες, η παλέτα κυλά οριζόντια. */
+.crayon { width: auto; min-width: 50px; font-size: 12px; padding: 6px 4px 4px; white-space: nowrap; }
+body.level-small .crayon { width: auto; min-width: 62px; }
+@media (max-width: 760px) { .crayon { min-width: 46px; font-size: 11px; padding: 6px 3px 4px; } }
+@media (min-width: 761px) and (max-width: 1000px) {
+  .crayon { min-width: 44px; font-size: 11px; padding: 6px 2px 4px; }
+  .crayons { gap: 0; }
+  body.level-small .crayon { min-width: 52px; }
+  .palette { gap: 6px; padding-left: 8px; padding-right: 8px; }
+}
 .fixed-toggle { flex-direction: column; flex: none; }
 .fixed-toggle button { flex-direction: row; gap: 6px; min-width: 0; padding: 5px 10px; justify-content: flex-start; }
 .fixed-toggle svg { width: 18px; height: 18px; }
@@ -619,7 +714,7 @@ body.level-small .crayon { width: 62px; padding: 8px 2px 6px; }
 .ebar[data-e="S"] .efill { background: #3c8a3a; } .ebar[data-e="S"] b { color: #3c8a3a; }
 .ebar[data-e="Q"] .efill { background: #c0392b; } .ebar[data-e="Q"] b { color: #c0392b; }
 .ebar[data-e="D"] .efill { background: #7a4fb8; } .ebar[data-e="D"] b { color: #7a4fb8; }
-.ebar[hidden] { display: none; }
+.ebar[hidden], .ebar-group[hidden] { display: none; }
 /* Η παραμόρφωση και η θερμότητα μαζί, ως απώλειες */
 /* Ο τίτλος είναι από πάνω, ώστε οι ράβδοι της ομάδας να έχουν την ίδια βάση με τις άλλες. */
 .ebar-group { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 2px 6px 0; border-radius: 8px; background: rgba(192, 57, 43, 0.07); }
@@ -645,3 +740,151 @@ body.level-small .instruments { display: none; }
   .ebar { min-width: 48px; }
   .ebar small { font-size: 9.5px; }
 }
+
+/* Δίδυμος κόσμος: οι λίστες με τις αλλαγές πάνω από κάθε κόσμο, δεξιά και αριστερά από
+   το σύνορο. Δεν πιάνουν τον δείκτη, ώστε να μπορεί κανείς να ζωγραφίζει από κάτω. */
+.twin-panel { position: fixed; z-index: 2; width: min(560px, calc(100vw - 16px)); pointer-events: none; transition: opacity 0.2s; }
+.twin-panel[hidden] { display: none; }
+.twin-panel.dim { opacity: 0.55; }
+.twin-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.twin-card { padding: 8px 12px; background: rgba(255, 253, 248, 0.94); border: 2px solid rgba(47, 111, 159, 0.45); border-radius: 14px; box-shadow: var(--shadow); }
+.twin-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 14px; color: #2f6f9f; }
+.twin-card h3 b { display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid #2f6f9f; border-radius: 50%; font-size: 13px; }
+.twin-card ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.4; }
+.twin-card li + li { margin-top: 2px; }
+.twin-card li.none { margin-left: -18px; list-style: none; color: var(--ink-soft); }
+.twin-note, .twin-warn { margin: 8px 0 0; padding: 6px 12px; border-radius: 12px; font-size: 13px; line-height: 1.4; text-align: center; }
+.twin-note { background: rgba(255, 253, 248, 0.9); color: var(--ink-soft); }
+.twin-note[hidden], .twin-warn[hidden] { display: none; }
+.twin-warn { background: #fff1df; border: 2px solid #e8892b; color: #7a3e06; font-weight: 700; }
+@media (max-width: 760px) {
+  .twin-cards { gap: 14px; }
+  .twin-card { padding: 6px 8px; }
+  .twin-card ul { font-size: 12px; }
+}
+/* Όταν οι ρυθμίσεις του κόσμου αλλάζουν τον Β, μια μπλε γραμμή στο πλάι το θυμίζει. */
+.settings.editing-b section[data-tab="world"]:not(.world-pick) { box-shadow: inset 4px 0 0 #2f6f9f; padding-left: 12px; }
+
+/* Οι ενέργειες του μενού Σκηνή που σβήνουν δουλειά ξεχωρίζουν λίγο. */
+#sceneMenu #clearBtn:disabled { opacity: 0.45; }
+
+/* Πλέγμα υλικών στο κινητό. Η παλέτα δείχνει την κηρομπογιά που διαλέχτηκε και ένα
+   κουμπί που ανοίγει όλα τα υλικά σε πλέγμα, αντί για μια μακριά λωρίδα που κυλά. */
+.mat-grid-btn { display: none; flex: none; flex-direction: column; align-items: center; gap: 2px; padding: 6px 8px; border-radius: 12px; font-size: 11px; color: var(--accent); }
+.mat-grid-btn svg { width: 22px; height: 22px; }
+.mat-grid-btn[aria-expanded="true"] { background: var(--accent-soft); }
+@media (max-width: 760px) {
+  .palette { left: 8px; right: 8px; transform: none; max-width: none; overflow: visible; justify-content: space-between; }
+  .mat-grid-btn { display: flex; }
+  /* Ανοιχτό, το πλέγμα είναι πάνω από τη γραμμή των εργαλείων. */
+  .palette.grid-open { z-index: 9; }
+  .palette:not(.grid-open) .crayons .crayon:not([aria-checked="true"]) { display: none; }
+  .palette.grid-open .crayons {
+    position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 8;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 12px 10px;
+    background: var(--panel); border: 1px solid var(--panel-line); border-radius: var(--radius); box-shadow: var(--shadow);
+  }
+  .palette.grid-open .crayon { width: auto; min-width: 0; font-size: 12px; }
+}
+
+/* Μετά από μια πρόβλεψη: Το βρήκα ή Έγινε αλλιώς. */
+.reflect { position: fixed; left: 50%; bottom: 112px; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 16px; background: var(--panel); border: 2px solid #7b3fb0; border-radius: 16px; box-shadow: var(--shadow); }
+.reflect[hidden] { display: none; }
+.reflect p { margin: 0; font-weight: 700; color: #5b2d85; }
+.reflect-actions { display: flex; gap: 8px; }
+.reflect button { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 12px; background: #f3ecf9; font-weight: 700; color: #5b2d85; }
+.reflect button:hover { background: #e7d9f3; }
+.reflect svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 760px) { .reflect { bottom: 196px; flex-direction: column; gap: 6px; width: calc(100vw - 32px); } }
+
+.log-summary { margin: 4px 0 8px; font-size: 14px; }
+
+/* Πίνακας μετρήσεων για την Ε΄ και ΣΤ΄: ένας πίνακας κάθε μισό δευτερόλεπτο και ένα
+   γραμμικό διάγραμμα, όπως στα μαθηματικά της τάξης. */
+/* Τα γράμματα του πίνακα μετρήσεων είναι όσο του υπόλοιπου κειμένου, ώστε να διαβάζονται. */
+.instrument.measure { width: 340px; max-width: calc(100vw - 16px); }
+.measure-tabs { display: flex; gap: 2px; margin: 0 0 6px; border-bottom: 1px solid var(--panel-line); }
+.measure-tabs button { padding: 5px 12px; border-radius: 10px 10px 0 0; font-size: 14px; color: var(--ink-soft); }
+.measure-tabs button[aria-selected="true"] { background: var(--accent-soft); color: #8a3c14; font-weight: 700; }
+.measure-chips { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 2px 0 4px; }
+.measure-key { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
+.measure-key i { width: 10px; height: 10px; border-radius: 50%; }
+.measure-key i.dash { width: 14px; height: 0; border-radius: 0; border-top: 2px dashed; }
+.measure-chips button { padding: 4px 10px; border-radius: 10px; font-size: 13px; background: #f4ecdd; }
+.measure-chips button[aria-checked="true"] { background: var(--accent-soft); color: #8a3c14; font-weight: 700; }
+.measure-chart { display: block; width: 100%; height: auto; }
+.measure-chart .axis { stroke: #8f8371; stroke-width: 1; }
+.measure-chart .grid { stroke: #e7dcc8; stroke-width: 1; }
+.measure-chart .line { fill: none; stroke-width: 2.2; stroke-linejoin: round; }
+/* Τα γράμματα του διαγράμματος είναι κανονικά και όχι έντονα, όπως σε ένα διάγραμμα του
+   βιβλίου, ώστε να ξεχωρίζουν οι γραμμές και όχι οι αριθμοί. */
+.measure-chart text { font-size: 11px; font-weight: 400; fill: #6b5a44; stroke: none; font-family: inherit; }
+.measure-table-wrap { max-height: 200px; overflow-y: auto; margin-top: 4px; border-top: 1px solid var(--panel-line); }
+.measure-table { width: 100%; border-collapse: collapse; font-size: 14.5px; font-variant-numeric: tabular-nums; }
+.measure-table th { position: sticky; top: 0; background: #fffcf5; font-size: 13px; font-weight: 600; text-align: right; padding: 4px 5px; line-height: 1.2; }
+.measure-table th small { display: block; font-weight: 400; font-size: 12px; color: var(--ink-soft); }
+.measure-table td { text-align: right; padding: 3px 5px; border-top: 1px solid #efe6d6; }
+.measure-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 6px; }
+.measure-foot .help-toggle { padding: 0; border-radius: 50%; background: none; font-size: 12px; }
+.measure-foot .help-toggle[hidden] { display: none; }
+.measure-foot .help-toggle.on { background: var(--accent); color: #fffdf8; }
+.measure-foot button { padding: 5px 12px; border-radius: 10px; font-size: 13.5px; background: #f4ecdd; }
+.measure .help { margin: 4px 0 0; }
+
+/* Από 761 έως 880 pixel η παλέτα σφίγγει λίγο ακόμη, ώστε να χωρά χωρίς κύλιση. */
+@media (min-width: 761px) and (max-width: 880px) {
+  .crayon { min-width: 40px; font-size: 10.5px; padding: 6px 2px 4px; }
+  body.level-small .crayon { min-width: 46px; }
+  .kind-tabs button, .fixed-toggle button { gap: 4px; padding: 4px 6px; font-size: 10.5px; }
+  .kind-tabs svg, .fixed-toggle svg { width: 16px; height: 16px; }
+}
+
+/* Σε στενό κινητό τα πέντε κουμπιά του χρόνου χωρούν με λίγο μικρότερο περιθώριο, και η
+   Παύση στις ακραίες θέσεις μένει σε δύο γραμμές με λίγο μικρότερα γράμματα. */
+@media (max-width: 760px) {
+  #extremeBtn span { white-space: pre; font-size: 10px; }
+}
+@media (max-width: 420px) {
+  .ctrl { padding: 6px 5px; font-size: 10px; }
+}
+@media (max-width: 380px) {
+  .ctrl { padding: 6px 3px; }
+}
+
+/* Ξενάγηση και οδηγός. Η ξενάγηση σκουραίνει την οθόνη γύρω από αυτό που δείχνει και
+   δεν αφήνει να πατηθεί τίποτα από κάτω. Ο οδηγός αφήνει την εφαρμογή ελεύθερη και
+   δείχνει πού να πατήσει κανείς με έναν δακτύλιο που πάλλεται. */
+.guide-block { position: fixed; inset: 0; z-index: 15; background: transparent; }
+.guide-dim { position: fixed; inset: 0; z-index: 15; pointer-events: none; background: rgba(58, 50, 39, 0.38); }
+.guide-ring {
+  position: fixed; z-index: 15; pointer-events: none;
+  border: 3px solid var(--accent); border-radius: 14px;
+  transition: left 0.2s, top 0.2s, width 0.2s, height 0.2s;
+}
+.guide-ring.soft { box-shadow: 0 0 0 4px rgba(224, 112, 58, 0.25); animation: guide-pulse 1.4s ease-in-out infinite; }
+@keyframes guide-pulse { 50% { box-shadow: 0 0 0 10px rgba(224, 112, 58, 0.1); } }
+@media (prefers-reduced-motion: reduce) { .guide-ring.soft { animation: none; } .guide-ring { transition: none; } }
+.guide-card {
+  position: fixed; z-index: 16; width: min(340px, calc(100vw - 32px));
+  padding: 12px 16px 12px; background: #fffdf8; color: var(--ink);
+  border: 2px solid var(--accent); border-radius: var(--radius);
+  box-shadow: 0 6px 24px rgba(60, 45, 20, 0.22);
+}
+.guide-card[hidden], .guide-ring[hidden], .guide-block[hidden], .guide-dim[hidden] { display: none; }
+.guide-top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.guide-count { margin: 0; flex: none; font-size: 12.5px; font-weight: 700; color: var(--ink-soft); }
+.guide-bar { flex: 1; height: 5px; border-radius: 3px; background: #f1eadb; overflow: hidden; }
+.guide-bar span { display: block; height: 100%; background: var(--accent); transition: width 0.25s; }
+.guide-text { margin: 0 0 12px; font-size: 15px; line-height: 1.55; }
+body.level-small .guide-text { font-size: 17px; }
+.guide-card.good .guide-text { color: var(--play); font-weight: 700; font-size: 17px; }
+.guide-actions { display: flex; align-items: center; gap: 8px; }
+.guide-actions button { padding: 9px 13px; border-radius: 12px; font-size: 14px; font-weight: 700; }
+.guide-skip-all { margin-right: auto; white-space: nowrap; padding-left: 2px !important; color: var(--ink-soft); text-decoration: underline; text-underline-offset: 3px; }
+.guide-back { background: #f1eadb; }
+.guide-next { background: var(--accent-soft); color: #8a3c14; box-shadow: inset 0 0 0 2px var(--accent); }
+.guide-next.quiet { background: #f1eadb; color: var(--ink); box-shadow: none; }
+.guide-back[hidden] { display: none; }
+.guide-options { grid-template-columns: repeat(2, 1fr); }
+@media (max-width: 600px) { .guide-text { font-size: 14px; } .guide-actions button { padding: 8px 10px; font-size: 13px; } }
+@media (max-width: 520px) { .guide-options { grid-template-columns: 1fr; } }

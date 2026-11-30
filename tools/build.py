@@ -121,7 +121,7 @@ def main():
     html = html.replace('<link rel="stylesheet" href="css/styles.css">', f"<style>\n{read('css/styles.css')}\n</style>")
     # Τα κείμενα των αδειών μπαίνουν μέσα στον πίνακα Σχετικά.
     html = re.sub(r'(<pre class="license" data-license="([^"]+)">)(</pre>)',
-                  lambda m: m.group(1) + htmllib.escape(read('vendor/licenses/' + m.group(2))) + m.group(3), html)
+                  lambda m: m.group(1) + htmllib.escape(read(m.group(2) if m.group(2) == 'LICENSE' else 'vendor/licenses/' + m.group(2))) + m.group(3), html)
     # Η σημείωση για το άνοιγμα από τον δίσκο δεν χρειάζεται στο ενιαίο αρχείο.
     html = re.sub(r'<script id="fileNotice">.*?</script>\s*', '', html, flags=re.S)
     tag = '<script type="module" src="js/app.js"></script>'
@@ -148,14 +148,17 @@ def main():
         return info
 
     os.makedirs(os.path.join(ROOT, 'dist'), exist_ok=True)
+    # Τα αρχεία μπαίνουν απευθείας στη ρίζα του zip και όχι σε φάκελο physketch, ώστε να
+    # αποσυμπιέζονται κατευθείαν στον φάκελο της ιστοσελίδας.
     with zipfile.ZipFile(os.path.join(ROOT, ZIP), 'w', zipfile.ZIP_DEFLATED) as z:
-        z.writestr(entry('physketch/', 0o40755), b'')
-        z.writestr(entry('physketch/index.html', 0o100644), html.encode('utf-8'))
-        z.writestr(entry('physketch/licenses/', 0o40755), b'')
+        z.writestr(entry('index.html', 0o100644), html.encode('utf-8'))
+        # Η άδεια της εφαρμογής, GNU GPL 3.0 ή νεότερη, δίπλα στο index.html.
+        z.writestr(entry('LICENSE', 0o100644), open(os.path.join(ROOT, 'LICENSE'), 'rb').read())
+        z.writestr(entry('licenses/', 0o40755), b'')
         lic = os.path.join(ROOT, 'vendor', 'licenses')
         for name in sorted(os.listdir(lic)):
             data = open(os.path.join(lic, name), 'rb').read()
-            z.writestr(entry(f'physketch/licenses/{name}', 0o100644), data)
+            z.writestr(entry(f'licenses/{name}', 0o100644), data)
     print(f'{ZIP}: {os.path.getsize(os.path.join(ROOT, ZIP)) / 1e6:.2f} MB')
 
 
